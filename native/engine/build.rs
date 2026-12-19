@@ -42,6 +42,75 @@ fn main() {
     write_index(&out, "words", data.iter());
     write_index(&out, "readings", readings.iter());
     write_index(&out, "context", context_index(&data).iter());
+    write_index(&out, "predictions", prediction_index(&data).iter());
+}
+
+fn prediction_index(data: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut rows = BTreeMap::<String, Vec<(f64, &str, &str)>>::new();
+    for (key, values) in data {
+        if is_special(key) || !(4..=12).contains(&key.len()) {
+            continue;
+        }
+        let sounds: Vec<_> = key
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|part| decode(std::str::from_utf8(part).unwrap()).unwrap())
+            .collect();
+        let mut tokens = values.split_ascii_whitespace();
+        while let Some(word) = tokens.next() {
+            let weight: f64 = tokens.next().unwrap().parse().unwrap();
+            if weight < -7.2
+                || word.chars().count() != sounds.len()
+                || word.chars().any(|c| c.is_ascii())
+            {
+                continue;
+            }
+            for (i, (split, _)) in word.char_indices().enumerate() {
+                let tail = &word[split..];
+                let tail_key = &key[2 * i..];
+                if i > 0
+                    && !data.get(tail_key).is_some_and(|values| {
+                        values
+                            .split_ascii_whitespace()
+                            .step_by(2)
+                            .any(|candidate| candidate == tail)
+                    })
+                {
+                    continue;
+                }
+                let reading = &sounds[i];
+                for (offset, symbol) in reading.char_indices() {
+                    let prefix = &reading[..offset + symbol.len_utf8()];
+                    let row = rows
+                        .entry(format!("{}:{prefix}", &word[..split]))
+                        .or_default();
+                    if let Some(index) = row.iter().position(|(_, value, _)| *value == tail) {
+                        if row[index].0 >= weight {
+                            continue;
+                        }
+                        row.remove(index);
+                    }
+                    let index = row.partition_point(|entry| entry.0 >= weight);
+                    if index < 9 {
+                        row.insert(index, (weight, tail, tail_key));
+                        row.truncate(9);
+                    }
+                }
+            }
+        }
+    }
+    rows.into_iter()
+        .map(|(key, items)| {
+            let mut value = String::new();
+            for (_, word, sounds) in items {
+                value.push_str(word);
+                value.push(' ');
+                value.push_str(sounds);
+                value.push(' ');
+            }
+            (key, value)
+        })
+        .collect()
 }
 
 fn context_index(data: &BTreeMap<String, String>) -> BTreeMap<String, String> {
