@@ -1,6 +1,9 @@
 use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
 use windows::{core::*, Win32::System::Registry::*};
 
+pub(crate) const COM_PATH: PCWSTR =
+    w!("SOFTWARE\\Classes\\CLSID\\{19FDAA14-4076-4630-B428-FFE91A041AC3}\\InprocServer32");
+
 pub fn version(text: &str) -> Option<[u32; 3]> {
     let mut parts = text.split('.');
     let mut value = [0; 3];
@@ -20,7 +23,7 @@ pub fn installed() -> Option<(PathBuf, String)> {
     unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
-            w!("SOFTWARE\\Classes\\CLSID\\{42ECA834-94C9-4FFE-801B-1A8CB4046C6C}\\InprocServer32"),
+            COM_PATH,
             PCWSTR::null(),
             RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
             None,

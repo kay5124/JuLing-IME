@@ -1,4 +1,8 @@
-param([Parameter(Mandatory)][string]$Compiler, [Parameter(Mandatory)][string]$Version)
+param(
+    [Parameter(Mandatory, ParameterSetName='Install')][string]$Compiler,
+    [Parameter(Mandatory, ParameterSetName='Install')][string]$Version,
+    [Parameter(Mandatory, ParameterSetName='Contracts')][switch]$ContractsOnly
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Split-Path -Parent $PSScriptRoot
@@ -7,20 +11,50 @@ $iss = Join-Path $root 'installer\JuLing.iss'
 $scriptText = Get-Content $iss -Raw -Encoding UTF8
 foreach ($required in @(
     'AppId={{27D60287-4E75-4B2E-BF22-CF804C5BD477}', 'UsePreviousAppDir=yes',
-    '#define ClassId "{{42ECA834-94C9-4FFE-801B-1A8CB4046C6C}"',
+    '#define ClassId "{{19FDAA14-4076-4630-B428-FFE91A041AC3}"',
+    'CLSID\{{42ECA834-94C9-4FFE-801B-1A8CB4046C6C}\InprocServer32',
     'CLSID\{{8BF77CCA-4F46-4B48-A3AF-28A42A7DF711}\InprocServer32',
-    'JuLing64-{#Ver}.dll"; Check: HasLegacy64', 'JuLing32-{#Ver}.dll"; Check: HasLegacy32',
     'CloseApplications=no', 'RestartApplications=no',
     'ValueData: "{code:BinaryDir}\JuLing64-{#Ver}.dll"',
     'ValueData: "{code:BinaryDir}\JuLing32-{#Ver}.dll"',
     'ValueData: """{code:BinaryDir}\JuLingUpdate-{#Ver}.exe"""',
+    'juling-tray.exe"; DestDir: "{code:BinaryDir}"; DestName: "JuLingTray-{#Ver}.exe"',
+    'Source: "..\native\target\JuLingProfile.ico"; DestDir: "{code:BinaryDir}"',
+    'Root: HKLM64; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "JuLingTray"; ValueData: """{code:BinaryDir}\JuLingTray-{#Ver}.exe"""; Flags: uninsdeletevalue',
+    'Filename: "{code:BinaryDir}\JuLingTray-{#Ver}.exe"; Parameters: "--exit"; RunOnceId: "JuLingExitTray"; Flags: runhidden waituntilterminated',
+    "ExecAsOriginalUser(BinaryDir('') + '\JuLingTray-{#Ver}.exe', '--replace',",
+    "BinaryDir(''), SW_HIDE, ewNoWait, ResultCode)",
+    'if (CurStep <> ssPostInstall) or WizardSilent then Exit;',
     'Filename: "{code:BinaryDir}\JuLingEditor-{#Ver}.exe"',
     'Parameters: "--settings"; IconFilename: "{code:BinaryDir}\JuLing.ico"',
     'AppUserModelID: "JuLing.IME.Settings"', 'AppUserModelID: "JuLing.IME.Library"',
     'UninstallDisplayName=', 'UninstallDisplayIcon={code:BinaryDir}\JuLing.ico',
-    'ExecAsOriginalUser(', "'--enable'", 'Parameters: "--remove"; RunOnceId: "JuLingRemoveKeyboard"'
+    "ExecAsOriginalUser(BinaryDir('') + '\juling-enable.exe', '--enable',",
+    'Parameters: "--remove"; RunOnceId: "JuLingRemoveKeyboard"'
 )) {
     if (!$scriptText.Contains($required)) { throw "Missing installer contract: $required" }
+}
+foreach ($generation in 'Legacy', 'Previous') {
+    foreach ($bits in '32', '64') {
+        $entry = 'Root: HKLM' + $bits + '; Subkey: "{#' + $generation + 'Path}"; ValueType: string; ValueData: "{code:BinaryDir}\JuLing' + $bits + '-{#Ver}.dll"; Check: Has' + $generation + $bits
+        $guard = "RegValueExists(HKLM$bits, ExpandConstant('{#${generation}Path}'), '')"
+        if (!$scriptText.Contains($entry) -or !$scriptText.Contains($guard)) {
+            throw "Invalid $generation alias for $bits-bit COM"
+        }
+    }
+}
+$registration = Get-Content "$root\native\src\registration.rs" -Raw -Encoding UTF8
+if (!$registration.Contains('installed_path("JuLingProfile.ico")')) { throw 'Wrong TSF profile icon' }
+$fileOnly = $scriptText -replace '(?ms)^#ifndef FileTest\r?\n.*?^#endif\b', ''
+if ($fileOnly -match 'ExecAsOriginalUser|\[UninstallRun\]|\[Registry\]') {
+    throw 'FileTest must not launch helpers or register startup tasks'
+}
+if ($scriptText.IndexOf('or WizardSilent then Exit;') -gt $scriptText.IndexOf('ExecAsOriginalUser(')) {
+    throw 'Silent install must skip personal activation'
+}
+if ($ContractsOnly) {
+    Write-Output 'COM aliases, tray handoff and isolated FileTest contracts passed.'
+    return
 }
 & $Compiler /Q /DFileTest $iss
 if ($LASTEXITCODE -ne 0) { throw 'File-only installer compilation failed' }
@@ -67,12 +101,18 @@ try {
                 $link.IconLocation.Split(',')[0] -ne "$dir\JuLing.ico") { throw 'Stale shortcut target or icon' }
         }
         foreach ($file in "JuLing64-$Version.dll", "JuLing32-$Version.dll", "JuLingEditor-$Version.exe",
-                          "JuLingEngine-$Version.exe", "JuLingUpdate-$Version.exe", 'juling-enable.exe', 'JuLing.ico', 'traC.ico', 'simC.ico', 'eng.ico') {
+                          "JuLingEngine-$Version.exe", "JuLingUpdate-$Version.exe", "JuLingTray-$Version.exe",
+                          'juling-enable.exe', 'JuLing.ico', 'JuLingProfile.ico', 'traC.ico', 'simC.ico', 'eng.ico') {
             Lock-InstalledFile (Join-Path $dir $file)
         }
-        $expectedWorker = Get-FileHash "$target\x86_64-pc-windows-msvc\release\juling-engine.exe"
-        $actualWorker = Get-FileHash "$dir\JuLingEngine-$Version.exe"
-        if ($actualWorker.Hash -ne $expectedWorker.Hash) { throw 'Invalid engine payload' }
+        $profileIcon = Get-FileHash "$dir\JuLingProfile.ico"
+        if ($profileIcon.Hash -ne (Get-FileHash "$target\JuLingProfile.ico").Hash -or
+            $profileIcon.Hash -eq (Get-FileHash "$dir\JuLing.ico").Hash) { throw 'Invalid TSF profile icon' }
+        foreach ($tool in 'Engine', 'Tray') {
+            $expectedTool = Get-FileHash "$target\x86_64-pc-windows-msvc\release\juling-$tool.exe"
+            $actualTool = Get-FileHash "$dir\JuLing$tool-$Version.exe"
+            if ($actualTool.Hash -ne $expectedTool.Hash) { throw "Invalid $tool payload" }
+        }
         foreach ($arch in 'x86_64', 'i686') {
             $bits = if ($arch -eq 'x86_64') { '64' } else { '32' }
             $expected = Get-FileHash "$target\$arch-pc-windows-msvc\release\juling_tip.dll"
