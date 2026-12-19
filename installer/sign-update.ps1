@@ -1,4 +1,4 @@
-param([switch]$Initialize)
+param([switch]$Initialize, [string]$PackageDirectory)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $name = 'JuLing-IME-Release-v1'
@@ -18,7 +18,8 @@ try {
         throw 'Unexpected signing key'
     }
     $asset = 'JuLing-IME-Setup.exe'
-    $file = Join-Path $root "dist\$asset"
+    if (!$PackageDirectory) { $PackageDirectory = Join-Path $root 'dist' }
+    $file = Join-Path $PackageDirectory $asset
     $version = (Get-Content "$root\package.json" -Encoding UTF8 -Raw | ConvertFrom-Json).version
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
     if ($info.FileVersion.Trim() -ne "$version.0") { throw 'Installer version mismatch' }

@@ -118,8 +118,7 @@ fn native_menu(items: &[Item]) -> Result<Owned<HMENU>> {
     }
 }
 
-/// 選單必須屬於目前執行緒的視窗。優先借用正在輸入的視窗，不呼叫
-/// SetForegroundWindow，打字焦點才不會離開；沒有焦點視窗時才建立隱藏視窗。
+/// 優先借用正在輸入的視窗。沒有焦點視窗時才讓隱藏視窗接收選單外的點擊。
 struct Owner {
     hwnd: HWND,
     created: bool,

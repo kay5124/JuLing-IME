@@ -201,7 +201,11 @@ rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
 
 ### 維護者發版
 
-公開版本由維護者在建置完成後執行 `.\installer\sign-update.ps1`。腳本使用 Windows CNG 的本機私鑰，並用剛建置的更新程式驗證簽章。版本標籤為 `v主版.次版.修訂版`，正式版需同時附上 `JuLing-IME-Setup.exe` 和 `JuLing-IME-Setup.exe.sig`。缺少簽章時，自動更新會拒絕安裝。
+每次推送分支或提出合併請求時，[Windows CI](https://github.com/kay5124/JuLing-IME/actions/workflows/windows.yml) 會執行 Rust 檢查、雙架構輸入與背景引擎交接、安裝與解除安裝、相容版測試，並保留七天的 EXE 建置產物。測試工作只有唯讀權限。
+
+1. 在版本提交中加入 `installer/notes/v主版.次版.修訂版.md`。確認主分支該次推送的 Windows CI 已通過。
+2. 取得發布授權後，在保有本機金鑰、已完成本機建置的乾淨工作樹執行 `.\installer\authorize-release.ps1 -RunId <Windows CI 執行編號>`。腳本下載指定產物，核對來源與版本，使用 Windows CNG 簽署，再用本機更新程式驗簽。私鑰不會傳到 GitHub。
+3. [發布工作](https://github.com/kay5124/JuLing-IME/actions/workflows/release.yml) 僅允許 `master` 進入 `juling-release` 環境，重新下載同一產物並驗證提交、雜湊與簽章。草稿上的 EXE 和 `.sig` 都核對成功後才公開。若工作失敗，請查閱該次日誌，確認草稿及標籤狀態後再處理，避免覆寫已發布版本。
 
 自行分支發行時，需修改更新來源，使用 `-Initialize` 建立自己的金鑰並將輸出的公鑰寫入 `native/updater/public-key.hex`，再重新建置。既有使用者只信任原先安裝版本內的公鑰。請妥善保管金鑰，遺失時需另外提供手動安裝版本。
 

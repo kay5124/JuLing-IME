@@ -4,6 +4,7 @@ if [[ ! -f vendor/McBopomofoWeb/src/McBopomofo/WebData.ts ]]; then
   echo '缺少詞庫，請執行 git submodule update --init --recursive'
   exit 1
 fi
+powershell.exe -NonInteractive -NoProfile -File tests/release.ps1
 powershell.exe -NonInteractive -NoProfile -File installer/build.ps1
 if [[ -d vendor/McBopomofoWeb/node_modules/webpack ]]; then
   npm run check
