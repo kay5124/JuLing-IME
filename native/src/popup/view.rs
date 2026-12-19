@@ -2,6 +2,8 @@
 
 const MAX_LINES: usize = 14;
 const MAX_CHARS: usize = 96;
+/// 引擎替每個自動候選加上的行首記號。
+const PASSIVE: &str = "⇥ ";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Row {
@@ -18,6 +20,8 @@ pub struct View {
     pub hint: String,
     pub rows: Vec<Row>,
     pub note: String,
+    /// 自動候選：只供參考，尚未進入挑選。
+    pub passive: bool,
 }
 
 impl View {
@@ -29,7 +33,13 @@ impl View {
                 .take(MAX_CHARS)
                 .map(|c| if c.is_control() { ' ' } else { c })
                 .collect();
-            if let Some(row) = row(&line) {
+            if let Some(title) = line.strip_prefix(PASSIVE) {
+                view.passive = true;
+                view.rows.push(Row {
+                    title: title.trim().into(),
+                    ..Default::default()
+                });
+            } else if let Some(row) = row(&line) {
                 view.rows.push(row);
             } else if index == 0 {
                 (view.head, view.hint) = head(&line);
@@ -41,6 +51,10 @@ impl View {
             }
         }
         view
+    }
+
+    pub fn is_phrases(&self) -> bool {
+        self.rows.iter().any(|row| !row.code.is_empty())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -142,6 +156,24 @@ mod tests {
         assert_eq!((view.head.as_str(), view.hint.as_str()), ("a  b", ""));
         assert_eq!(view.rows[0].title, "瑪麗 · 居禮");
         assert!(view.rows[0].code.is_empty());
+    }
+
+    #[test]
+    fn passive_candidates_are_rows_without_numbers() {
+        let view = View::parse("⇥ 妳好\n⇥ 你好嗎\n⇥ 1. ab · 丙");
+        assert!(view.passive && !view.is_phrases());
+        assert!(view.head.is_empty() && view.note.is_empty());
+        let titles: Vec<_> = view.rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["妳好", "你好嗎", "1. ab · 丙"]);
+        assert!(view.rows.iter().all(|r| !r.selected && r.number.is_empty()));
+    }
+
+    #[test]
+    fn passive_candidates_keep_the_composition_and_notice() {
+        let view = View::parse("你ㄏㄠ\n⇥ 妳好\n無法讀取預測設定");
+        assert_eq!((view.head.as_str(), view.rows.len()), ("你ㄏㄠ", 1));
+        assert_eq!(view.note, "無法讀取預測設定");
+        assert!(!View::parse("ㄏㄠ\n▶ 1. 好").passive);
     }
 
     #[test]

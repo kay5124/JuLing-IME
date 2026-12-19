@@ -1,6 +1,7 @@
 //! 候選窗離屏繪製：輸出預乘 alpha 的 32 位元點陣圖，不需要視窗。
 
-use super::view::View;
+use super::view::{Row, View};
+use layout::Layout;
 use std::ffi::c_void;
 use windows::{
     core::*,
@@ -12,6 +13,8 @@ use windows::{
         },
     },
 };
+
+mod layout;
 
 /// 顏色一律 0xRRGGBB。
 #[derive(Clone, Copy, Debug)]
@@ -169,6 +172,8 @@ struct Fonts {
     main: Font,
     small: Font,
     digit: Font,
+    /// 正黑體沒有 ⇥，指定字型以免交給系統替代。
+    symbol: Font,
 }
 
 impl Fonts {
@@ -177,6 +182,7 @@ impl Fonts {
             main: Font::new(dp(18, dpi), 400, w!("Microsoft JhengHei UI"))?,
             small: Font::new(dp(14, dpi), 400, w!("Microsoft JhengHei UI"))?,
             digit: Font::new(dp(14, dpi), 600, w!("Segoe UI"))?,
+            symbol: Font::new(dp(20, dpi), 400, w!("Segoe UI Symbol"))?,
         })
     }
 }
@@ -378,7 +384,12 @@ const INSET: i32 = 10;
 const GAP: i32 = 12;
 const NUMBER: i32 = 22;
 const LINE: i32 = 26;
-const ROW: i32 = 32;
+/// 一列候選在文字行高以外的上下留白。
+const ROW_PAD: i32 = 6;
+const PASSIVE_PAD: i32 = 2;
+/// 橫排時編號與候選字的間距。
+const NUMBER_GAP: i32 = 6;
+const MIN_DPI: i32 = 48;
 const RULE: i32 = 9;
 const RADIUS: i32 = 10;
 const MIN_WIDTH: i32 = 168;
@@ -405,90 +416,43 @@ impl Image {
     }
 }
 
-/// 組字過長時換行；超過行數上限則保留尾端，讓剛打的字一定看得到。
-fn wrap(memory: &Memory, font: &Font, text: &str, width: i32) -> Vec<String> {
-    let mut lines = vec![String::new()];
-    for c in text.chars() {
-        let line = lines.last_mut().unwrap();
-        line.push(c);
-        if line.chars().count() > 1 && memory.width(font, line) > width {
-            line.pop();
-            lines.push(c.to_string());
+pub fn render(
+    view: &View,
+    horizontal: bool,
+    palette: &Palette,
+    mut dpi: i32,
+    limit: SIZE,
+) -> Option<Image> {
+    let memory = Memory::new()?;
+    let mut max = dp(MAX_WIDTH, dpi).min(limit.cx);
+    // 工作區裝不下時先放寬、再縮小，不切掉後面的候選。
+    loop {
+        let fonts = Fonts::new(dpi)?;
+        let layout = Layout::new(view, horizontal, &memory, &fonts, dpi, max);
+        let height = layout.size.cy;
+        if height <= limit.cy || dpi <= MIN_DPI {
+            return draw(view, &layout, memory, &fonts, palette, dpi);
+        }
+        if max < limit.cx {
+            max = limit.cx;
+        } else {
+            // 縮小後折行也會變少，每次只縮一點以免縮過頭。
+            dpi = (dpi * limit.cy / height)
+                .max(dpi * 7 / 8)
+                .clamp(MIN_DPI, dpi - 1);
         }
     }
-    if lines.len() > MAX_HEAD_LINES {
-        lines.drain(..lines.len() - MAX_HEAD_LINES);
-        lines[0].remove(0);
-        lines[0].insert(0, '…');
-    }
-    lines
 }
 
-pub fn render(view: &View, palette: &Palette, dpi: i32, limit: SIZE) -> Option<Image> {
-    let height = height(view, MAX_HEAD_LINES, dpi);
-    // 工作區裝不下時整體縮小，不切掉後面的候選。
-    let dpi = if height > limit.cy {
-        (dpi * limit.cy / height).max(48)
-    } else {
-        dpi
-    };
-    draw(view, palette, dpi, limit.cx)
-}
-
-fn height(view: &View, lines: usize, dpi: i32) -> i32 {
-    let mut height = 2 * dp(PAD, dpi) + view.rows.len() as i32 * dp(ROW, dpi);
-    let head = !view.head.is_empty() || !view.hint.is_empty();
-    if head {
-        height += lines as i32 * dp(LINE, dpi);
-    }
-    if head && !view.rows.is_empty() {
-        height += dp(RULE, dpi);
-    }
-    if !view.note.is_empty() {
-        height += dp(LINE, dpi);
-    }
-    height
-}
-
-fn draw(view: &View, palette: &Palette, dpi: i32, limit: i32) -> Option<Image> {
+fn draw(
+    view: &View,
+    layout: &Layout,
+    memory: Memory,
+    fonts: &Fonts,
+    palette: &Palette,
+    dpi: i32,
+) -> Option<Image> {
     let d = |value| dp(value, dpi);
-    let fonts = Fonts::new(dpi)?;
-    let memory = Memory::new()?;
-    let widest = |font: &Font, pick: &dyn Fn(&super::view::Row) -> &String| {
-        view.rows
-            .iter()
-            .map(|row| memory.width(font, pick(row)))
-            .max()
-            .unwrap_or(0)
-    };
-    let spaced = |width: i32| if width > 0 { width + d(GAP) } else { 0 };
-
-    let max = d(MAX_WIDTH).min(limit);
-    let frame = 2 * d(PAD + INSET);
-    let hint = spaced(memory.width(&fonts.small, &view.hint));
-    let preview = widest(&fonts.small, &|row| &row.preview);
-    let code = spaced(widest(&fonts.small, &|row| &row.code).min(d(MAX_CODE)));
-    let mut title = widest(&fonts.main, &|row| &row.title);
-    if preview > 0 {
-        title = title.min(d(MAX_TITLE));
-    }
-    let preview = if preview > 0 { preview + d(GAP) } else { 0 };
-    let head = wrap(
-        &memory,
-        &fonts.main,
-        &view.head,
-        (max - frame - hint).max(1),
-    );
-    let width = head
-        .iter()
-        .map(|line| memory.width(&fonts.main, line) + hint)
-        .chain([
-            d(NUMBER) + code + title + preview,
-            memory.width(&fonts.small, &view.note),
-        ])
-        .max()
-        .unwrap_or(0);
-    let width = (width + frame).max(d(MIN_WIDTH)).min(max);
 
     let margin = if palette.shadow > 0.0 {
         d(SHADOW_DROP + SHADOW_BLUR)
@@ -498,8 +462,8 @@ fn draw(view: &View, palette: &Palette, dpi: i32, limit: i32) -> Option<Image> {
     let card = RECT {
         left: margin,
         top: margin,
-        right: margin + width,
-        bottom: margin + height(view, head.len(), dpi),
+        right: margin + layout.size.cx,
+        bottom: margin + layout.size.cy,
     };
     let size = SIZE {
         cx: card.right + margin,
@@ -522,8 +486,8 @@ fn draw(view: &View, palette: &Palette, dpi: i32, limit: i32) -> Option<Image> {
     let left = card.left + d(PAD + INSET);
     let right = card.right - d(PAD + INSET);
     let mut y = card.top + d(PAD);
-    if !view.head.is_empty() || !view.hint.is_empty() {
-        for (index, line) in head.iter().enumerate() {
+    if !layout.head.is_empty() {
+        for (index, line) in layout.head.iter().enumerate() {
             let at = RECT {
                 left,
                 top: y,
@@ -552,12 +516,23 @@ fn draw(view: &View, palette: &Palette, dpi: i32, limit: i32) -> Option<Image> {
             y += d(RULE);
         }
     }
-    for row in &view.rows {
-        let band = RECT {
-            left: card.left + d(PAD),
+    if view.passive {
+        let at = RECT {
+            left,
             top: y,
-            right: card.right - d(PAD),
-            bottom: y + d(ROW),
+            right,
+            bottom: y + d(LINE + PASSIVE_PAD),
+        };
+        canvas
+            .memory
+            .text(&fonts.symbol, palette.muted, "⇥", at, DT_LEFT);
+    }
+    for (row, item) in view.rows.iter().zip(&layout.items) {
+        let band = RECT {
+            left: card.left + d(PAD) + item.area.left,
+            top: y + item.area.top,
+            right: card.left + d(PAD) + item.area.right,
+            bottom: y + item.area.bottom,
         };
         let (text, muted, accent) = if row.selected {
             canvas.round(band, d(6), palette.select);
@@ -570,59 +545,66 @@ fn draw(view: &View, palette: &Palette, dpi: i32, limit: i32) -> Option<Image> {
             (palette.text, palette.muted, palette.accent)
         };
         let memory = &canvas.memory;
-        let cell = |from: i32, width: i32| RECT {
-            left: from,
-            top: band.top,
-            right: (from + width).min(right),
-            bottom: band.bottom,
+        let left = band.left + d(INSET);
+        let right = (band.right - d(INSET)).min(right);
+        let pad = band.bottom - band.top - item.lines.len() as i32 * d(LINE);
+        let cell = |line: usize, from: i32, width: i32| {
+            let top = band.top + pad / 2 + line as i32 * d(LINE);
+            RECT {
+                left: from,
+                top,
+                right: (from + width).min(right),
+                bottom: top + d(LINE),
+            }
         };
-        let code_x = left + d(NUMBER);
-        let title_x = code_x + code;
-        let preview_x = title_x + title + d(GAP);
+        let code_x = left + layout.number;
+        let title_x = code_x + layout.code;
+        let preview_x = title_x + layout.title + d(GAP);
         // 沒有預覽欄時，候選字可用到右緣。
-        let title_w = if preview > 0 { title } else { right - title_x };
+        let title_w = if layout.preview > 0 {
+            layout.title
+        } else {
+            right - title_x
+        };
         memory.text(
             &fonts.digit,
             muted,
             &row.number,
-            cell(left, d(NUMBER)),
+            cell(0, left, layout.number),
             DT_LEFT,
         );
         memory.text(
             &fonts.small,
             accent,
             &row.code,
-            cell(code_x, code - d(GAP)),
+            cell(0, code_x, layout.code - d(GAP)),
             DT_LEFT,
         );
-        memory.text(
-            &fonts.main,
-            text,
-            &row.title,
-            cell(title_x, title_w),
-            DT_LEFT,
-        );
+        for (index, line) in item.lines.iter().enumerate() {
+            let at = cell(index, title_x, title_w);
+            memory.text(&fonts.main, text, line, at, DT_LEFT);
+        }
         memory.text(
             &fonts.small,
             muted,
             &row.preview,
-            cell(preview_x, right - preview_x),
+            cell(0, preview_x, right - preview_x),
             DT_LEFT,
         );
-        y = band.bottom;
     }
-    canvas.memory.text(
-        &fonts.small,
-        palette.accent,
-        &view.note,
-        RECT {
+    y += layout.rows_height;
+    for line in &layout.note {
+        let at = RECT {
             left,
             top: y,
             right,
             bottom: y + d(LINE),
-        },
-        DT_LEFT,
-    );
+        };
+        canvas
+            .memory
+            .text(&fonts.small, palette.accent, line, at, DT_LEFT);
+        y = at.bottom;
+    }
     canvas.finish(card, d(RADIUS), dpi, palette.shadow);
     Some(Image { canvas, card })
 }
@@ -634,6 +616,7 @@ pub(super) mod tests {
 
     const WORDS: &str = "今天天氣很ㄏㄠˇ\n  1. 好\n▶ 2. 郝\n  3. 𡥆\n  4. 很好";
     const PHRASES: &str = "常用回覆　↑↓ 選擇　Enter 填入　Tab 注音  1/3\n▶ 1. hi · 問候  您好，很高興為您服務，請問有什麼需要協助的嗎？…\n  2. ship-late · 出貨延遲  不好意思讓您久等了 ↵ 商品預計明天寄出\n  3. bye · 結尾  謝謝您，祝您順心\n無法儲存簡繁設定";
+    const PASSIVE: &str = "⇥ 妳好\n⇥ 你好嗎\n⇥ 你好厲害";
     const SCREEN: SIZE = SIZE { cx: 1920, cy: 1040 };
 
     /// GDI 物件數是整個行程共用，繪圖測試逐一執行才量得準。
@@ -643,7 +626,21 @@ pub(super) mod tests {
     }
 
     fn image(text: &str, palette: &Palette, dpi: i32, limit: SIZE) -> Image {
-        render(&View::parse(text), palette, dpi, limit).expect("offscreen render")
+        arranged(text, false, palette, dpi, limit)
+    }
+
+    fn arranged(text: &str, horizontal: bool, palette: &Palette, dpi: i32, limit: SIZE) -> Image {
+        render(&View::parse(text), horizontal, palette, dpi, limit).expect("offscreen render")
+    }
+
+    fn layout(text: &str, horizontal: bool, dpi: i32, max: i32) -> Layout {
+        let (memory, fonts) = (Memory::new().unwrap(), Fonts::new(dpi).unwrap());
+        Layout::new(&View::parse(text), horizontal, &memory, &fonts, dpi, max)
+    }
+
+    fn has_color(image: &Image, color: u32) -> bool {
+        let mut pixels = image.canvas.pixels().iter();
+        pixels.any(|pixel| pixel & 0xff_ffff == color)
     }
 
     fn contrast(a: u32, b: u32) -> f64 {
@@ -710,7 +707,8 @@ pub(super) mod tests {
                 let (width, card, pixels) = (image.size().cx, image.card, image.canvas.pixels());
                 let first = card.top + d(PAD) + d(LINE) + d(RULE);
                 for row in 0..4 {
-                    let y = first + row * d(ROW) + d(ROW) / 2;
+                    let height = d(LINE) + d(ROW_PAD);
+                    let y = first + row * height + height / 2;
                     let expected = if row == 1 {
                         palette.select
                     } else {
@@ -760,9 +758,14 @@ pub(super) mod tests {
             (192, SIZE { cx: 800, cy: 600 }),
             (480, SIZE { cx: 640, cy: 480 }),
         ] {
-            let image = image(&text, &LIGHT, dpi, limit);
-            assert!(image.card.right - image.card.left <= limit.cx);
-            assert!(image.card.bottom - image.card.top <= limit.cy);
+            let passive = format!("⇥ {long}\n").repeat(9);
+            for text in [&text, &passive] {
+                for horizontal in [false, true] {
+                    let image = arranged(text, horizontal, &LIGHT, dpi, limit);
+                    assert!(image.card.right - image.card.left <= limit.cx);
+                    assert!(image.card.bottom - image.card.top <= limit.cy);
+                }
+            }
         }
     }
 
@@ -771,11 +774,87 @@ pub(super) mod tests {
         let _guard = serial();
         let (memory, fonts) = (Memory::new().unwrap(), Fonts::new(96).unwrap());
         let text = format!("{}尾", "長".repeat(200));
-        let lines = wrap(&memory, &fonts.main, &text, 300);
+        let lines = layout::wrap_head(&memory, &fonts.main, &text, 300);
         assert_eq!(lines.len(), MAX_HEAD_LINES);
         assert!(lines[0].starts_with('…'));
         assert!(lines[2].ends_with('尾'));
         assert!(lines.iter().all(|l| memory.width(&fonts.main, l) <= 300));
+    }
+
+    #[test]
+    fn passive_list_is_small_and_marks_only_the_first_row() {
+        let _guard = serial();
+        for palette in [LIGHT, DARK] {
+            for dpi in [96, 144, 192] {
+                let d = |v| dp(v, dpi);
+                let image = image(PASSIVE, &palette, dpi, SCREEN);
+                let (width, card, pixels) = (image.size().cx, image.card, image.canvas.pixels());
+                assert!(card.right - card.left < d(MIN_WIDTH));
+                assert!(!has_color(&image, palette.select));
+                for row in 0..3 {
+                    let top = card.top + d(PAD) + row * (d(LINE) + d(PASSIVE_PAD));
+                    let left = card.left + d(PAD + INSET);
+                    let marked = (top..top + d(LINE))
+                        .flat_map(|y| (left..left + d(NUMBER - 4)).map(move |x| (x, y)))
+                        .any(|(x, y)| pixels[(y * width + x) as usize] & 0xff_ffff != palette.back);
+                    assert_eq!(marked, row == 0, "row {row} dpi {dpi}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn horizontal_candidates_share_a_line_then_wrap() {
+        let _guard = serial();
+        for text in [WORDS, PASSIVE] {
+            let wide = layout(text, true, 96, 640).items;
+            assert!(wide.iter().all(|item| item.area.top == 0));
+            assert!(wide
+                .windows(2)
+                .all(|pair| pair[0].area.right <= pair[1].area.left));
+            let narrow = layout(text, true, 96, 160).items;
+            assert!(narrow.last().unwrap().area.top > 0);
+            assert!(narrow.iter().all(|i| i.area.right <= 160 - 2 * PAD));
+            let vertical = layout(text, false, 96, 640).items;
+            assert!(vertical
+                .windows(2)
+                .all(|pair| pair[0].area.bottom == pair[1].area.top));
+        }
+        assert!(has_color(
+            &arranged(WORDS, true, &DARK, 96, SCREEN),
+            DARK.select
+        ));
+    }
+
+    #[test]
+    fn phrases_stay_vertical() {
+        let _guard = serial();
+        let areas = |horizontal| -> Vec<RECT> {
+            let items = layout(PHRASES, horizontal, 96, 640).items;
+            items.iter().map(|item| item.area).collect()
+        };
+        assert_eq!(areas(true), areas(false));
+        assert!(areas(true).windows(2).all(|pair| pair[0].top < pair[1].top));
+    }
+
+    #[test]
+    fn long_candidates_wrap_without_losing_characters() {
+        let _guard = serial();
+        let long = "一二三四五六七八九十".repeat(5);
+        for text in [format!("⇥ {long}\n⇥ 短"), format!("\n▶ 1. {long}\n  2. 短")] {
+            for horizontal in [false, true] {
+                for dpi in [96, 192, 288] {
+                    let items = layout(&text, horizontal, dpi, 480).items;
+                    assert!(items[0].lines.len() > 1);
+                    assert_eq!(items[0].lines.concat(), long);
+                    assert!(items[1].area.top >= items[0].area.bottom);
+                    assert!(items[0].area.right <= 480 - 2 * dp(PAD, dpi));
+                }
+            }
+        }
+        let notice = layout("⇥ 好\n無法讀取自動選字設定", false, 288, 400).note;
+        assert!(notice.len() > 1);
+        assert_eq!(notice.concat(), "無法讀取自動選字設定");
     }
 
     #[test]
@@ -812,15 +891,20 @@ pub(super) mod tests {
             ("dark", DARK, 0x15181c),
             ("contrast", Palette::contrast(), 0x808080),
         ] {
-            for (name, text) in [
-                ("words", WORDS),
-                ("phrases", PHRASES),
-                ("typing", "今天ㄊㄧㄢ"),
-                ("long", &long),
-                ("empty", "abc  找不到話術"),
+            let wrapped = format!("⇥ {}\n⇥ 你好嗎", "今天天氣很好".repeat(9));
+            for (name, text, horizontal) in [
+                ("words", WORDS, false),
+                ("words-horizontal", WORDS, true),
+                ("passive", PASSIVE, false),
+                ("passive-horizontal", PASSIVE, true),
+                ("passive-wrapped", &wrapped, false),
+                ("phrases", PHRASES, true),
+                ("typing", "今天ㄊㄧㄢ", false),
+                ("long", &long, false),
+                ("empty", "abc  找不到話術", false),
             ] {
                 for dpi in [96, 192] {
-                    let image = image(text, &palette, dpi, SCREEN);
+                    let image = arranged(text, horizontal, &palette, dpi, SCREEN);
                     let SIZE { cx, cy } = image.size();
                     let mut file = b"BM".to_vec();
                     for n in [54 + cx * cy * 4, 0, 54, 40, cx, -cy, 32 << 16 | 1] {

@@ -15,6 +15,7 @@ mod view;
 #[derive(Default)]
 pub struct Popup {
     hwnd: Cell<HWND>,
+    horizontal: Cell<bool>,
 }
 
 fn place(p: POINT, w: i32, h: i32, area: RECT, dpi: i32) -> (i32, i32) {
@@ -94,6 +95,11 @@ unsafe fn present(hwnd: HWND, image: &Image, x: i32, y: i32) -> Result<()> {
 }
 
 impl Popup {
+    /// 一般選字與預測改為橫排，下次顯示時生效；話術固定直排。
+    pub fn set_horizontal(&self, horizontal: bool) {
+        self.horizontal.set(horizontal);
+    }
+
     pub fn hide(&self) {
         let hwnd = self.hwnd.take();
         if !hwnd.is_invalid() {
@@ -109,7 +115,7 @@ impl Popup {
 
     pub fn show_input(&self, text: &str, at: Option<POINT>, width: &str) {
         let mut view = View::parse(text);
-        if !view.is_empty() && view.hint.is_empty() {
+        if !view.is_empty() && !view.passive && view.hint.is_empty() {
             view.hint = width.to_owned();
         }
         if view.is_empty() || unsafe { self.update(text, &view, at) }.is_err() {
@@ -144,7 +150,8 @@ impl Popup {
             cx: area.right - area.left,
             cy: area.bottom - area.top,
         };
-        let image = render(view, &Palette::system(), dpi, limit).ok_or(E_FAIL)?;
+        let horizontal = self.horizontal.get();
+        let image = render(view, horizontal, &Palette::system(), dpi, limit).ok_or(E_FAIL)?;
         let RECT {
             left,
             top,
@@ -210,6 +217,11 @@ mod tests {
             let mut rect = RECT::default();
             GetWindowRect(hwnd, &mut rect)?;
             assert!(rect.right - rect.left > 100 && rect.bottom - rect.top > 60);
+            let vertical = rect.bottom - rect.top;
+            popup.set_horizontal(true);
+            assert_eq!(popup.prepare(text, &View::parse(text), at)?, hwnd);
+            GetWindowRect(hwnd, &mut rect)?;
+            assert!(rect.bottom - rect.top < vertical);
             popup.show("", None);
             assert!(!IsWindow(Some(hwnd)).as_bool());
             Ok(())
