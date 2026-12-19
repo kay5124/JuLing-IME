@@ -20,6 +20,8 @@ foreach ($required in @(
     'ValueData: """{code:BinaryDir}\JuLingUpdate-{#Ver}.exe"""',
     'juling-tray.exe"; DestDir: "{code:BinaryDir}"; DestName: "JuLingTray-{#Ver}.exe"',
     'Source: "..\native\target\JuLingProfile.ico"; DestDir: "{code:BinaryDir}"',
+    'Source: "..\native\target\JuLingHalf.ico"; DestDir: "{code:BinaryDir}"',
+    'Source: "..\native\target\JuLingFull.ico"; DestDir: "{code:BinaryDir}"',
     'Root: HKLM64; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "JuLingTray"; ValueData: """{code:BinaryDir}\JuLingTray-{#Ver}.exe"""; Flags: uninsdeletevalue',
     'Filename: "{code:BinaryDir}\JuLingTray-{#Ver}.exe"; Parameters: "--exit"; RunOnceId: "JuLingExitTray"; Flags: runhidden waituntilterminated',
     "ExecAsOriginalUser(BinaryDir('') + '\JuLingTray-{#Ver}.exe', '--replace',",
@@ -55,6 +57,25 @@ if ($scriptText.IndexOf('or WizardSilent then Exit;') -gt $scriptText.IndexOf('E
 if ($ContractsOnly) {
     Write-Output 'COM aliases, tray handoff and isolated FileTest contracts passed.'
     return
+}
+Add-Type -AssemblyName System.Drawing
+foreach ($name in 'JuLingHalf.ico', 'JuLingFull.ico') {
+    $raw = [IO.File]::ReadAllBytes((Join-Path $target $name))
+    $sizes = @(16, 20, 24, 32, 40, 48, 64, 128, 256)
+    if ([BitConverter]::ToUInt16($raw, 4) -ne $sizes.Count) { throw "Missing sizes: $name" }
+    $offset = 6
+    foreach ($size in $sizes) {
+        $start = [BitConverter]::ToInt32($raw, $offset + 12)
+        $length = [BitConverter]::ToInt32($raw, $offset + 8)
+        $stream = [IO.MemoryStream]::new($raw, $start, $length)
+        try {
+            $image = [Drawing.Image]::FromStream($stream)
+            try {
+                if ($image.Width -ne $size -or $image.Height -ne $size) { throw "Invalid $size px icon: $name" }
+            } finally { $image.Dispose() }
+        } finally { $stream.Dispose() }
+        $offset += 16
+    }
 }
 & $Compiler /Q /DFileTest $iss
 if ($LASTEXITCODE -ne 0) { throw 'File-only installer compilation failed' }
@@ -102,10 +123,17 @@ try {
         }
         foreach ($file in "JuLing64-$Version.dll", "JuLing32-$Version.dll", "JuLingEditor-$Version.exe",
                           "JuLingEngine-$Version.exe", "JuLingUpdate-$Version.exe", "JuLingTray-$Version.exe",
-                          'juling-enable.exe', 'JuLing.ico', 'JuLingProfile.ico', 'traC.ico', 'simC.ico', 'eng.ico') {
+                          'juling-enable.exe', 'JuLing.ico', 'JuLingProfile.ico', 'JuLingHalf.ico', 'JuLingFull.ico',
+                          'traC.ico', 'simC.ico', 'eng.ico') {
             Lock-InstalledFile (Join-Path $dir $file)
         }
         $profileIcon = Get-FileHash "$dir\JuLingProfile.ico"
+        $hashes = foreach ($name in 'JuLing.ico', 'JuLingHalf.ico', 'JuLingFull.ico') {
+            $hash = (Get-FileHash "$dir\$name").Hash
+            if ($hash -ne (Get-FileHash "$target\$name").Hash) { throw "Stale tray icon: $name" }
+            $hash
+        }
+        if (($hashes | Sort-Object -Unique).Count -ne 3) { throw 'Duplicate tray icons' }
         if ($profileIcon.Hash -ne (Get-FileHash "$target\JuLingProfile.ico").Hash -or
             $profileIcon.Hash -eq (Get-FileHash "$dir\JuLing.ico").Hash) { throw 'Invalid TSF profile icon' }
         foreach ($tool in 'Engine', 'Tray') {

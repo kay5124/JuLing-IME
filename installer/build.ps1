@@ -17,6 +17,7 @@ Invoke-JuLingCargo build --locked --manifest-path native/Cargo.toml --target x86
 & "$root\tests\engine-upgrade.ps1"
 Invoke-JuLingCargo build --locked --manifest-path native/Cargo.toml --target x86_64-pc-windows-msvc --release -p juling-update
 & "$PSScriptRoot\brand.ps1" -Target "$root\native\target"
+Invoke-JuLingCargo test --locked --manifest-path native/Cargo.toml --bin juling-tray '--' --ignored --exact tests::packaged_width_icons_follow_the_engine
 $version = (Get-Content "$root\package.json" -Encoding UTF8 -Raw | ConvertFrom-Json).version
 $rc = (Get-Command rc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
 if (!$rc) {

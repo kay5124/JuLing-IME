@@ -1,4 +1,4 @@
-﻿#define Ver "0.7.3"
+﻿#define Ver "0.7.4"
 #define ClassId "{{19FDAA14-4076-4630-B428-FFE91A041AC3}"
 #define PreviousPath "Software\Classes\CLSID\{{42ECA834-94C9-4FFE-801B-1A8CB4046C6C}\InprocServer32"
 #define LegacyPath "Software\Classes\CLSID\{{8BF77CCA-4F46-4B48-A3AF-28A42A7DF711}\InprocServer32"
@@ -63,6 +63,8 @@ Source: "..\vendor\McBopomofoWeb\output\pime\icons\simC.ico"; DestDir: "{code:Bi
 Source: "..\vendor\McBopomofoWeb\output\pime\icons\eng.ico"; DestDir: "{code:BinaryDir}"; Flags: ignoreversion
 Source: "..\native\target\JuLing.ico"; DestDir: "{code:BinaryDir}"; Flags: ignoreversion
 Source: "..\native\target\JuLingProfile.ico"; DestDir: "{code:BinaryDir}"; Flags: ignoreversion
+Source: "..\native\target\JuLingHalf.ico"; DestDir: "{code:BinaryDir}"; Flags: ignoreversion
+Source: "..\native\target\JuLingFull.ico"; DestDir: "{code:BinaryDir}"; Flags: ignoreversion
 Source: "..\vendor\McBopomofoWeb\LICENSE.txt"; DestDir: "{code:BinaryDir}"; DestName: "McBopomofo-LICENSE.txt"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{code:BinaryDir}"; DestName: "README.txt"; Flags: ignoreversion
 Source: "..\native\target\i686-pc-windows-msvc\release\juling_tip.dll"; DestDir: "{code:BinaryDir}"; DestName: "JuLing32-{#Ver}.dll"; Flags: ignoreversion uninsrestartdelete

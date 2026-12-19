@@ -118,7 +118,7 @@ impl Icon {
     }
 
     /// 工作列還沒準備好時會失敗，稍後再試；重建或縮放改變時也走這裡。
-    fn show(&self, notify: Notify, window: HWND, file: &Path, tip: &str) {
+    fn show(&self, notify: Notify, window: HWND, file: &Path, tip: &str, update: bool) {
         let image = load_image(file, unsafe { GetDpiForWindow(window) });
         let old = self.image.replace(image);
         let flags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
@@ -129,10 +129,12 @@ impl Icon {
             image
         };
         fill(&mut icon.szTip, tip);
-        let shown = notify(NIM_ADD, &icon) || notify(NIM_MODIFY, &icon);
-        if shown {
-            icon.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-            notify(NIM_SETVERSION, &icon);
+        let modified = update && notify(NIM_MODIFY, &icon);
+        if modified || notify(NIM_ADD, &icon) || (!update && notify(NIM_MODIFY, &icon)) {
+            if !modified {
+                icon.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+                notify(NIM_SETVERSION, &icon);
+            }
             unsafe {
                 let _ = KillTimer(Some(window), self.id as usize);
             }
@@ -166,17 +168,19 @@ fn release(image: HICON) {
 impl App {
     fn show_main(&self, window: HWND) {
         let file = self.dir.join("JuLing.ico");
-        self.main.show(self.notify, window, &file, TITLE);
-    }
-
-    fn read_width(&self) -> Option<bool> {
-        juling_engine::read_full_width(self.settings.as_deref()?).ok()
+        self.main.show(self.notify, window, &file, TITLE, false);
     }
 
     /// 讀不到偏好時寧可不顯示，也不留著可能已經不對的「半／全」，稍後再讀。
-    fn show_width(&self, window: HWND) {
-        let value = self.read_width();
+    fn show_width(&self, window: HWND, force: bool) {
+        let value = self
+            .settings
+            .as_deref()
+            .and_then(|dir| juling_engine::read_full_width(dir).ok());
         let old = self.full_width.replace(value);
+        if !force && value == old {
+            return;
+        }
         let Some(full) = value else {
             if old.is_some() {
                 self.width.hide(self.notify, window);
@@ -192,14 +196,13 @@ impl App {
             ("JuLingHalf.ico", "半形")
         };
         let tip = format!("中文標點：{name}\nShift + 空白鍵切換");
-        self.width
-            .show(self.notify, window, &self.dir.join(file), &tip);
-    }
-
-    fn width_changed(&self, window: HWND) {
-        if self.read_width() != self.full_width.get() {
-            self.show_width(window);
-        }
+        self.width.show(
+            self.notify,
+            window,
+            &self.dir.join(file),
+            &tip,
+            !force && old.is_some(),
+        );
     }
 
     fn hide(&self, window: HWND) {
@@ -394,9 +397,9 @@ unsafe extern "system" fn procedure(
             WM_CONTEXTMENU => app.menu(window, (lparam.0 as u32) >> 16, wparam),
             _ => (),
         },
-        WIDTH_CHANGED => app.width_changed(window),
+        WIDTH_CHANGED => app.show_width(window, false),
         WM_TIMER if wparam.0 == ICON as usize => app.show_main(window),
-        WM_TIMER if wparam.0 == WIDTH_ICON as usize => app.show_width(window),
+        WM_TIMER if wparam.0 == WIDTH_ICON as usize => app.show_width(window, true),
         WM_QUERYENDSESSION => return LRESULT(1),
         WM_ENDSESSION => {
             // 登出被取消時要留著。
@@ -412,9 +415,9 @@ unsafe extern "system" fn procedure(
             app.hide(window);
             PostQuitMessage(0);
         }
-        _ if message == app.taskbar_created => {
+        _ if message == app.taskbar_created || message == WM_DPICHANGED => {
             app.show_main(window);
-            app.show_width(window);
+            app.show_width(window, true);
         }
         _ => return DefWindowProcW(window, message, wparam, lparam),
     }
@@ -462,18 +465,20 @@ fn create(notify: Notify, dir: &Path, settings: Option<PathBuf>) -> Result<HWND>
         )?;
         APP.with(|slot| slot.replace(Some(app.clone())));
         app.show_main(window);
-        app.show_width(window);
+        app.show_width(window, true);
         Ok(window)
     }
 }
 
 /// 顯示圖示，直到登出或收到結束要求。
 pub fn run(notify: Notify, dir: &Path, settings: Option<PathBuf>, exit: &Handle) -> Result<()> {
-    let window = create(notify, dir, settings)?;
+    let window = create(notify, dir, settings.clone())?;
     let (event, target) = (exit.0 .0 as isize, window.0 as isize);
     // 另用執行緒等待，選單開著時也能馬上結束。
     let watcher = std::thread::spawn(move || unsafe {
-        WaitForSingleObject(HANDLE(event as _), INFINITE);
+        crate::width_watch::watch(settings.as_deref(), HANDLE(event as _), || {
+            let _ = PostMessageW(Some(HWND(target as _)), WIDTH_CHANGED, WPARAM(0), LPARAM(0));
+        });
         let _ = PostMessageW(Some(HWND(target as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
     });
     unsafe {
@@ -575,7 +580,12 @@ mod tests {
         ] {
             juling_engine::save_full_width(&folder.0, full).unwrap();
             send(window, WIDTH_CHANGED, 0, 0);
-            assert_eq!(CALLS.take(), tip.map(shown).unwrap_or_default());
+            let changes = CALLS.take();
+            if let Some(tip) = tip {
+                assert_eq!(changes, [(NIM_MODIFY.0, tip.into())]);
+            } else {
+                assert!(changes.is_empty());
+            }
             send(window, WIDTH_CHANGED, 0, 0);
             assert!(CALLS.take().is_empty());
         }
@@ -646,6 +656,8 @@ mod tests {
         juling_engine::save_full_width(&folder.0, true).unwrap();
         let created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         send(window, created, 0, 0);
+        assert_eq!(CALLS.take(), [shown(TITLE), shown(FULL_TIP)].concat());
+        send(window, WM_DPICHANGED, 0, 0);
         assert_eq!(CALLS.take(), [shown(TITLE), shown(FULL_TIP)].concat());
         send(window, WM_CLOSE, 0, 0);
     }

@@ -12,6 +12,8 @@ mod instance;
 mod preferences;
 #[path = "juling-tray/tools.rs"]
 mod tools;
+#[path = "juling-tray/width_watch.rs"]
+mod width_watch;
 
 use instance::{Instance, Mode, Refusal, Version};
 use std::{
@@ -122,6 +124,59 @@ mod tests {
     }
 
     const BASE: &str = "JULING_TRAY_TEST_BASE";
+
+    #[test]
+    #[ignore = "installer/build.ps1 generates the actual tray icons before running this"]
+    fn packaged_width_icons_follow_the_engine() {
+        use std::sync::{mpsc, OnceLock};
+        use windows::Win32::{
+            Foundation::HANDLE,
+            System::Threading::{CreateEventW, SetEvent},
+            UI::{
+                Shell::{NIF_ICON, NIM_ADD, NIM_MODIFY},
+                WindowsAndMessaging::{LoadIconW, IDI_APPLICATION},
+            },
+        };
+
+        static TIPS: OnceLock<mpsc::Sender<String>> = OnceLock::new();
+        let (tx, rx) = mpsc::channel();
+        TIPS.set(tx).unwrap();
+        let notify: icon::Notify = |op, data| {
+            if data.uID == 2
+                && matches!(op, NIM_ADD | NIM_MODIFY)
+                && data.uFlags.contains(NIF_ICON)
+                && !data.hIcon.is_invalid()
+                && Some(data.hIcon) != unsafe { LoadIconW(None, IDI_APPLICATION) }.ok()
+            {
+                let tip = String::from_utf16_lossy(&data.szTip);
+                let _ = TIPS.get().unwrap().send(tip);
+            }
+            true
+        };
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        let folder = preferences::tests::Folder::new("packaged-icons");
+        let dir = folder.0.clone();
+        let exit = instance::Handle(unsafe { CreateEventW(None, true, false, None).unwrap() });
+        let event = exit.0 .0 as isize;
+        let driver = std::thread::spawn(move || {
+            let expect = |width: &str| {
+                rx.recv_timeout(Duration::from_secs(5))
+                    .is_ok_and(|tip| tip.contains(width))
+            };
+            let mut engine = juling_engine::Engine::new(dir.clone());
+            let half = expect("半形");
+            engine.toggle_width();
+            let full = half && expect("全形");
+            let saved = preferences::Preference::FullWidth.save(&dir, false);
+            let restored = full && expect("半形");
+            unsafe { SetEvent(HANDLE(event as _)).unwrap() };
+            (half, full, saved.is_ok(), restored)
+        });
+        let result = icon::run(notify, &assets, Some(folder.0.clone()), &exit);
+        let states = driver.join().unwrap();
+        result.unwrap();
+        assert_eq!(states, (true, true, true, true));
+    }
 
     struct Tray(Child);
 

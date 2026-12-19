@@ -6,6 +6,33 @@ $orange = [Drawing.ColorTranslator]::FromHtml($logo.svg.rect.fill)
 $glyph = $logo.svg.text.InnerText
 if (!$glyph) { throw 'Missing JuLing logo' }
 
+function Draw-WidthMark([Drawing.Graphics]$Graphics, [int]$Size, [string]$Letter) {
+    # Draw at tray scale so the glyph is independent of fonts on the build machine.
+    $pen = [Drawing.Pen]::new([Drawing.Color]::White, 1.5)
+    try {
+        $Graphics.ScaleTransform(($Size - 1) / 15.0, ($Size - 1) / 15.0)
+        if ($Letter -eq [char]0x534A) {
+            $Graphics.DrawLine($pen, 7.5, 2.0, 7.5, 13.0)
+            $Graphics.DrawLine($pen, 3.5, 2.9, 5.2, 5.3)
+            $Graphics.DrawLine($pen, 11.5, 2.9, 9.8, 5.3)
+            $Graphics.DrawLine($pen, 3.0, 6.8, 12.0, 6.8)
+            $Graphics.DrawLine($pen, 2.0, 9.9, 13.0, 9.9)
+        } else {
+            $Graphics.DrawLines($pen, [Drawing.PointF[]]@(
+                [Drawing.PointF]::new(2.1, 6.2),
+                [Drawing.PointF]::new(7.5, 2.1),
+                [Drawing.PointF]::new(12.9, 6.2)
+            ))
+            $Graphics.DrawLine($pen, 4.2, 6.5, 10.8, 6.5)
+            $Graphics.DrawLine($pen, 7.5, 6.5, 7.5, 12.5)
+            $Graphics.DrawLine($pen, 3.9, 9.5, 11.1, 9.5)
+            $Graphics.DrawLine($pen, 2.6, 12.5, 12.4, 12.5)
+        }
+    } finally {
+        $pen.Dispose()
+    }
+}
+
 function New-JuLingIcon([int]$Size, [Drawing.Color]$Color = $orange, [string]$Letter = $glyph) {
     $bitmap = [Drawing.Bitmap]::new($Size, $Size)
     $g = [Drawing.Graphics]::FromImage($bitmap)
@@ -25,7 +52,11 @@ function New-JuLingIcon([int]$Size, [Drawing.Color]$Color = $orange, [string]$Le
         $shape.AddArc(0,$end,$d,$d,90,90)
         $shape.CloseFigure()
         $g.FillPath($brush,$shape)
-        $g.DrawString($Letter,$font,[Drawing.Brushes]::White,[Drawing.PointF]::new($Size/2, $Size*0.51),$format)
+        if ($Letter -eq [char]0x534A -or $Letter -eq [char]0x5168) {
+            Draw-WidthMark $g $Size $Letter
+        } else {
+            $g.DrawString($Letter,$font,[Drawing.Brushes]::White,[Drawing.PointF]::new($Size/2, $Size*0.51),$format)
+        }
     } finally {
         $font.Dispose(); $format.Dispose(); $brush.Dispose(); $shape.Dispose(); $g.Dispose()
     }
@@ -66,6 +97,8 @@ function Write-JuLingIcon([string]$Name, [Drawing.Color]$Color, [string]$Letter)
 
 Write-JuLingIcon 'JuLing.ico' $orange $glyph
 Write-JuLingIcon 'JuLingProfile.ico' ([Drawing.ColorTranslator]::FromHtml('#626973')) ([char]0x6CE8)
+Write-JuLingIcon 'JuLingHalf.ico' ([Drawing.ColorTranslator]::FromHtml('#1565B5')) ([char]0x534A)
+Write-JuLingIcon 'JuLingFull.ico' ([Drawing.ColorTranslator]::FromHtml('#7844AD')) ([char]0x5168)
 
 $panel = [Drawing.Bitmap]::new(328,628)
 $g = [Drawing.Graphics]::FromImage($panel)
