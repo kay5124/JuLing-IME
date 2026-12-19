@@ -20,10 +20,13 @@ use windows::{
 
 const CLASS: PCWSTR = w!("JuLingTrayWindow");
 const TITLE: &str = concat!("句翎注音 v", env!("CARGO_PKG_VERSION"));
+/// 工作列圖示的編號，也是各自重試計時器的編號。
 const ICON: u32 = 1;
+const WIDTH_ICON: u32 = 2;
 const CALLBACK: u32 = WM_APP + 1;
+/// 中文標點偏好可能改變，不帶資料，收到後重新讀取。
+const WIDTH_CHANGED: u32 = WM_APP + 3;
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
-const RETRY: usize = 1;
 const RETRY_MS: u32 = 2000;
 /// 不能和 Tool、Preference 的編號重複。
 const CLEAR_MEMORY: i32 = 21;
@@ -44,13 +47,21 @@ pub fn shell(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
     unsafe { Shell_NotifyIconW(message, data) }.as_bool()
 }
 
+struct Icon {
+    id: u32,
+    image: Cell<HICON>,
+}
+
 struct App {
     notify: Notify,
-    icon_file: PathBuf,
+    dir: PathBuf,
     launcher: Launcher,
     settings: Option<PathBuf>,
     taskbar_created: u32,
-    image: Cell<HICON>,
+    main: Icon,
+    width: Icon,
+    /// 第二顆圖示目前表示的標點；讀不到時是 `None`，不顯示圖示。
+    full_width: Cell<Option<bool>>,
     /// 選單或確認視窗開著；兩者都會處理訊息，期間不能再開一個。
     menu_open: Cell<bool>,
     closing: Cell<bool>,
@@ -68,11 +79,11 @@ fn fill(target: &mut [u16], text: &str) {
     }
 }
 
-fn data(window: HWND, flags: NOTIFY_ICON_DATA_FLAGS) -> NOTIFYICONDATAW {
+fn data(window: HWND, id: u32, flags: NOTIFY_ICON_DATA_FLAGS) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: window,
-        uID: ICON,
+        uID: id,
         uFlags: flags,
         uCallbackMessage: CALLBACK,
         ..Default::default()
@@ -98,48 +109,109 @@ fn load_image(file: &Path, dpi: u32) -> HICON {
     }
 }
 
-impl App {
+impl Icon {
+    fn new(id: u32) -> Self {
+        Self {
+            id,
+            image: Cell::default(),
+        }
+    }
+
     /// 工作列還沒準備好時會失敗，稍後再試；重建或縮放改變時也走這裡。
-    fn show(&self, window: HWND) {
-        let image = load_image(&self.icon_file, unsafe { GetDpiForWindow(window) });
+    fn show(&self, notify: Notify, window: HWND, file: &Path, tip: &str) {
+        let image = load_image(file, unsafe { GetDpiForWindow(window) });
         let old = self.image.replace(image);
-        let mut icon = data(window, NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
+        let flags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+        let mut icon = data(window, self.id, flags);
         icon.hIcon = if image.is_invalid() {
             unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default()
         } else {
             image
         };
-        fill(&mut icon.szTip, TITLE);
-        let shown = (self.notify)(NIM_ADD, &icon) || (self.notify)(NIM_MODIFY, &icon);
+        fill(&mut icon.szTip, tip);
+        let shown = notify(NIM_ADD, &icon) || notify(NIM_MODIFY, &icon);
         if shown {
             icon.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-            (self.notify)(NIM_SETVERSION, &icon);
+            notify(NIM_SETVERSION, &icon);
+            unsafe {
+                let _ = KillTimer(Some(window), self.id as usize);
+            }
+        } else {
+            self.retry(window);
         }
+        release(old);
+    }
+
+    fn retry(&self, window: HWND) {
+        unsafe { SetTimer(Some(window), self.id as usize, RETRY_MS, None) };
+    }
+
+    fn hide(&self, notify: Notify, window: HWND) {
+        notify(
+            NIM_DELETE,
+            &data(window, self.id, NOTIFY_ICON_DATA_FLAGS(0)),
+        );
+        release(self.image.take());
+    }
+}
+
+fn release(image: HICON) {
+    if !image.is_invalid() {
         unsafe {
-            if shown {
-                let _ = KillTimer(Some(window), RETRY);
-            } else {
-                SetTimer(Some(window), RETRY, RETRY_MS, None);
+            let _ = DestroyIcon(image);
+        }
+    }
+}
+
+impl App {
+    fn show_main(&self, window: HWND) {
+        let file = self.dir.join("JuLing.ico");
+        self.main.show(self.notify, window, &file, TITLE);
+    }
+
+    fn read_width(&self) -> Option<bool> {
+        juling_engine::read_full_width(self.settings.as_deref()?).ok()
+    }
+
+    /// 讀不到偏好時寧可不顯示，也不留著可能已經不對的「半／全」，稍後再讀。
+    fn show_width(&self, window: HWND) {
+        let value = self.read_width();
+        let old = self.full_width.replace(value);
+        let Some(full) = value else {
+            if old.is_some() {
+                self.width.hide(self.notify, window);
             }
-            if !old.is_invalid() {
-                let _ = DestroyIcon(old);
+            if self.settings.is_some() {
+                self.width.retry(window);
             }
+            return;
+        };
+        let (file, name) = if full {
+            ("JuLingFull.ico", "全形")
+        } else {
+            ("JuLingHalf.ico", "半形")
+        };
+        let tip = format!("中文標點：{name}\nShift + 空白鍵切換");
+        self.width
+            .show(self.notify, window, &self.dir.join(file), &tip);
+    }
+
+    fn width_changed(&self, window: HWND) {
+        if self.read_width() != self.full_width.get() {
+            self.show_width(window);
         }
     }
 
     fn hide(&self, window: HWND) {
         self.closing.set(true);
-        (self.notify)(NIM_DELETE, &data(window, NOTIFY_ICON_DATA_FLAGS(0)));
-        let image = self.image.take();
-        if !image.is_invalid() {
-            unsafe {
-                let _ = DestroyIcon(image);
-            }
+        self.main.hide(self.notify, window);
+        if self.full_width.take().is_some() {
+            self.width.hide(self.notify, window);
         }
     }
 
     fn balloon(&self, window: HWND, text: &str) {
-        let mut icon = data(window, NIF_INFO);
+        let mut icon = data(window, ICON, NIF_INFO);
         fill(&mut icon.szInfoTitle, "句翎注音");
         fill(&mut icon.szInfo, text);
         icon.dwInfoFlags = NIIF_WARNING | NIIF_RESPECT_QUIET_TIME;
@@ -166,17 +238,18 @@ impl App {
         }
     }
 
-    fn menu(&self, window: HWND, at: WPARAM) {
+    fn menu(&self, window: HWND, icon: u32, at: WPARAM) {
         if self.closing.get() || self.menu_open.replace(true) {
             return;
         }
         let shown = preferences::read(self.settings.as_deref());
         let chosen = unsafe { pick(window, at, &shown) };
         self.menu_open.set(false);
-        self.choose(window, chosen.unwrap_or_default(), &shown);
+        self.choose(window, icon, chosen.unwrap_or_default(), &shown);
     }
 
-    fn choose(&self, window: HWND, id: i32, shown: &Shown) {
+    /// `icon` 是開啟選單的那顆圖示，結束後把鍵盤焦點還給它。
+    fn choose(&self, window: HWND, icon: u32, id: i32, shown: &Shown) {
         // 選單開著時可能已被要求結束。
         if self.closing.get() {
             return;
@@ -192,7 +265,7 @@ impl App {
                 return;
             }
         }
-        (self.notify)(NIM_SETFOCUS, &data(window, NOTIFY_ICON_DATA_FLAGS(0)));
+        (self.notify)(NIM_SETFOCUS, &data(window, icon, NOTIFY_ICON_DATA_FLAGS(0)));
     }
 
     fn clear_memory(&self, window: HWND) {
@@ -318,10 +391,12 @@ unsafe extern "system" fn procedure(
     match message {
         CALLBACK => match lparam.0 as u32 & 0xffff {
             NIN_SELECT | NIN_KEYSELECT => app.open(window, Tool::Settings),
-            WM_CONTEXTMENU => app.menu(window, wparam),
+            WM_CONTEXTMENU => app.menu(window, (lparam.0 as u32) >> 16, wparam),
             _ => (),
         },
-        WM_TIMER if wparam.0 == RETRY => app.show(window),
+        WIDTH_CHANGED => app.width_changed(window),
+        WM_TIMER if wparam.0 == ICON as usize => app.show_main(window),
+        WM_TIMER if wparam.0 == WIDTH_ICON as usize => app.show_width(window),
         WM_QUERYENDSESSION => return LRESULT(1),
         WM_ENDSESSION => {
             // 登出被取消時要留著。
@@ -337,7 +412,10 @@ unsafe extern "system" fn procedure(
             app.hide(window);
             PostQuitMessage(0);
         }
-        _ if message == app.taskbar_created => app.show(window),
+        _ if message == app.taskbar_created => {
+            app.show_main(window);
+            app.show_width(window);
+        }
         _ => return DefWindowProcW(window, message, wparam, lparam),
     }
     LRESULT(0)
@@ -356,11 +434,13 @@ fn create(notify: Notify, dir: &Path, settings: Option<PathBuf>) -> Result<HWND>
         RegisterClassW(&class);
         let app = Rc::new(App {
             notify,
-            icon_file: dir.join("JuLing.ico"),
+            dir: dir.to_owned(),
             launcher: Launcher::new(dir.to_owned()),
             settings,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
-            image: Cell::default(),
+            main: Icon::new(ICON),
+            width: Icon::new(WIDTH_ICON),
+            full_width: Cell::default(),
             menu_open: Cell::default(),
             closing: Cell::default(),
             ask: Cell::new(ask),
@@ -381,7 +461,8 @@ fn create(notify: Notify, dir: &Path, settings: Option<PathBuf>) -> Result<HWND>
             None,
         )?;
         APP.with(|slot| slot.replace(Some(app.clone())));
-        app.show(window);
+        app.show_main(window);
+        app.show_width(window);
         Ok(window)
     }
 }
@@ -449,8 +530,205 @@ mod tests {
     fn choose(window: HWND, id: i32, shown: &Shown) -> Vec<(u32, String)> {
         CALLS.take();
         let app = APP.with(|app| app.borrow().clone()).unwrap();
-        app.choose(window, id, shown);
+        app.choose(window, ICON, id, shown);
         CALLS.take()
+    }
+
+    const HALF_TIP: &str = "中文標點：半形\nShift + 空白鍵切換";
+    const FULL_TIP: &str = "中文標點：全形\nShift + 空白鍵切換";
+
+    /// 只記錄第二顆圖示，橘色句一律成功。
+    fn record_width(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
+        data.uID != WIDTH_ICON || record(message, data)
+    }
+
+    fn record_main(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
+        data.uID != ICON || record(message, data)
+    }
+
+    fn open(notify: Notify, dir: &Path, settings: &Path) -> HWND {
+        create(notify, dir, Some(settings.to_owned())).unwrap()
+    }
+
+    fn shown(tip: &str) -> Vec<(u32, String)> {
+        vec![(NIM_ADD.0, tip.into()), (NIM_SETVERSION.0, tip.into())]
+    }
+
+    fn removed() -> Vec<(u32, String)> {
+        vec![(NIM_DELETE.0, String::new())]
+    }
+
+    fn retrying(window: HWND, id: u32) -> bool {
+        unsafe { KillTimer(Some(window), id as usize) }.is_ok()
+    }
+
+    #[test]
+    fn width_icon_follows_the_saved_punctuation() {
+        let folder = Folder::new("width");
+        let window = open(record, Path::new(r"C:\juling-tray-missing"), &folder.0);
+        // 缺檔是半形；橘色句先出現，內容不變。
+        assert_eq!(CALLS.take(), [shown(TITLE), shown(HALF_TIP)].concat());
+        for (full, tip) in [
+            (false, None),
+            (true, Some(FULL_TIP)),
+            (false, Some(HALF_TIP)),
+        ] {
+            juling_engine::save_full_width(&folder.0, full).unwrap();
+            send(window, WIDTH_CHANGED, 0, 0);
+            assert_eq!(CALLS.take(), tip.map(shown).unwrap_or_default());
+            send(window, WIDTH_CHANGED, 0, 0);
+            assert!(CALLS.take().is_empty());
+        }
+        send(window, WM_CLOSE, 0, 0);
+        assert_eq!(CALLS.take(), [removed(), removed()].concat());
+    }
+
+    #[test]
+    fn unreadable_punctuation_is_never_shown_as_half_or_full() {
+        let folder = Folder::new("width-unreadable");
+        let file = folder.0.join("width.txt");
+        std::fs::write(&file, "?").unwrap();
+        let window = open(
+            record_width,
+            Path::new(r"C:\juling-tray-missing"),
+            &folder.0,
+        );
+        assert!(CALLS.take().is_empty());
+        assert!(retrying(window, WIDTH_ICON));
+        std::fs::write(&file, "full").unwrap();
+        send(window, WM_TIMER, WIDTH_ICON as usize, 0);
+        assert_eq!(CALLS.take(), shown(FULL_TIP));
+        assert!(!retrying(window, WIDTH_ICON));
+
+        std::fs::write(&file, "?").unwrap();
+        send(window, WIDTH_CHANGED, 0, 0);
+        assert_eq!(CALLS.take(), removed());
+        send(window, WIDTH_CHANGED, 0, 0);
+        send(window, WM_TIMER, WIDTH_ICON as usize, 0);
+        assert!(CALLS.take().is_empty());
+        std::fs::write(&file, "half").unwrap();
+        send(window, WIDTH_CHANGED, 0, 0);
+        assert_eq!(CALLS.take(), shown(HALF_TIP));
+        assert!(!retrying(window, WIDTH_ICON));
+
+        std::fs::write(&file, "?").unwrap();
+        send(window, WIDTH_CHANGED, 0, 0);
+        CALLS.take();
+        send(window, WM_CLOSE, 0, 0);
+        assert!(CALLS.take().is_empty());
+    }
+
+    #[test]
+    fn each_icon_retries_alone_and_both_return_after_taskbar_restart() {
+        let folder = Folder::new("width-retry");
+        let missing = Path::new(r"C:\juling-tray-missing");
+        for (notify, failed, other, tip) in [
+            (record_width as Notify, WIDTH_ICON, ICON, HALF_TIP),
+            (record_main, ICON, WIDTH_ICON, TITLE),
+        ] {
+            READY.set(false);
+            let window = open(notify, missing, &folder.0);
+            assert_eq!(calls(), [NIM_ADD.0, NIM_MODIFY.0]);
+            assert!(!retrying(window, other));
+            assert!(retrying(window, failed));
+            READY.set(true);
+            send(window, WM_TIMER, other as usize, 0);
+            assert!(CALLS.take().is_empty());
+            send(window, WM_TIMER, failed as usize, 0);
+            assert_eq!(CALLS.take(), shown(tip));
+            assert!(!retrying(window, failed));
+            send(window, WM_CLOSE, 0, 0);
+            CALLS.take();
+        }
+        let window = open(record, missing, &folder.0);
+        CALLS.take();
+        // 重建時順便更新漏掉的變更。
+        juling_engine::save_full_width(&folder.0, true).unwrap();
+        let created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+        send(window, created, 0, 0);
+        assert_eq!(CALLS.take(), [shown(TITLE), shown(FULL_TIP)].concat());
+        send(window, WM_CLOSE, 0, 0);
+    }
+
+    #[test]
+    fn width_icon_opens_settings_and_takes_focus_back_without_switching() {
+        let folder = Folder::new("width-click");
+        let window = open(record, Path::new(r"C:\juling-tray-missing"), &folder.0);
+        CALLS.take();
+        let click = NIN_SELECT as isize | ((WIDTH_ICON as isize) << 16);
+        send(window, CALLBACK, 0, click);
+        let calls = CALLS.take();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.starts_with("無法開啟"));
+        assert!(!folder.0.join("width.txt").exists());
+        send(window, WM_CLOSE, 0, 0);
+
+        let window = open(
+            record_width,
+            Path::new(r"C:\juling-tray-missing"),
+            &folder.0,
+        );
+        CALLS.take();
+        let app = APP.with(|app| app.borrow().clone()).unwrap();
+        app.choose(window, WIDTH_ICON, 0, &preferences::read(None));
+        assert_eq!(calls_of_focus(), 1);
+        app.choose(window, ICON, 0, &preferences::read(None));
+        assert_eq!(calls_of_focus(), 0);
+        send(window, WM_CLOSE, 0, 0);
+    }
+
+    fn calls_of_focus() -> usize {
+        let calls = calls();
+        assert!(calls.iter().all(|call| *call == NIM_SETFOCUS.0));
+        calls.len()
+    }
+
+    /// 16×16 全透明的最小圖示檔。
+    fn write_icon(file: &Path) {
+        let mut bytes = vec![0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0];
+        bytes.extend((40u32 + 16 * 16 * 4 + 16 * 4).to_le_bytes());
+        bytes.extend(22u32.to_le_bytes());
+        for value in [40u32, 16, 32, 1 | 32 << 16, 0, 0, 0, 0, 0, 0] {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.resize(bytes.len() + 16 * 16 * 4, 0);
+        bytes.resize(bytes.len() + 16 * 4, 0xff);
+        std::fs::write(file, bytes).unwrap();
+    }
+
+    fn alive(image: HICON) -> bool {
+        unsafe { CopyIcon(image).map(|copy| DestroyIcon(copy)) }.is_ok()
+    }
+
+    #[test]
+    fn each_width_uses_its_own_file_and_releases_the_old_image() {
+        let folder = Folder::new("width-image");
+        let half = folder.0.join("JuLingHalf.ico");
+        let full = folder.0.join("JuLingFull.ico");
+        write_icon(&half);
+        let window = open(record, &folder.0, &folder.0);
+        let app = APP.with(|app| app.borrow().clone()).unwrap();
+        assert!(app.main.image.get().is_invalid());
+        let first = app.width.image.get();
+        assert!(alive(first));
+
+        std::fs::remove_file(&half).unwrap();
+        write_icon(&full);
+        juling_engine::save_full_width(&folder.0, true).unwrap();
+        send(window, WIDTH_CHANGED, 0, 0);
+        let second = app.width.image.get();
+        assert!(alive(second) && !alive(first));
+
+        std::fs::write(folder.0.join("width.txt"), "?").unwrap();
+        send(window, WIDTH_CHANGED, 0, 0);
+        assert!(app.width.image.get().is_invalid() && !alive(second));
+
+        juling_engine::save_full_width(&folder.0, true).unwrap();
+        send(window, WIDTH_CHANGED, 0, 0);
+        let last = app.width.image.get();
+        assert!(alive(last));
+        send(window, WM_CLOSE, 0, 0);
+        assert!(app.width.image.get().is_invalid() && !alive(last));
     }
 
     #[test]
@@ -588,11 +866,11 @@ mod tests {
         READY.set(false);
         let window = window();
         assert_eq!(calls(), [NIM_ADD.0, NIM_MODIFY.0]);
-        assert!(unsafe { KillTimer(Some(window), RETRY) }.is_ok());
+        assert!(retrying(window, ICON));
         READY.set(true);
-        send(window, WM_TIMER, RETRY, 0);
+        send(window, WM_TIMER, ICON as usize, 0);
         assert_eq!(calls(), [NIM_ADD.0, NIM_SETVERSION.0]);
-        assert!(unsafe { KillTimer(Some(window), RETRY) }.is_err());
+        assert!(!retrying(window, ICON));
         let created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         send(window, created, 0, 0);
         assert_eq!(calls(), [NIM_ADD.0, NIM_SETVERSION.0]);
