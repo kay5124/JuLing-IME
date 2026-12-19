@@ -9,6 +9,10 @@ pub mod library;
 mod phrases;
 mod storage;
 
+pub use storage::{
+    read_auto_select, read_full_width, read_mode, save_auto_select, save_full_width, save_mode,
+};
+
 use std::path::PathBuf;
 
 use candidates::Move;
@@ -18,6 +22,7 @@ use phrases::Picker;
 
 enum Action {
     Toggle,
+    Width,
     OpenPicker,
     Clear,
     Backspace,
@@ -36,6 +41,7 @@ enum Action {
 pub struct Engine {
     dir: PathBuf,
     simplified: bool,
+    full_width: bool,
     composition: Composition,
     candidates: Option<Candidates>,
     phrases: Option<Picker>,
@@ -48,6 +54,10 @@ impl Engine {
             Ok(mode) => (mode, None),
             Err(_) => (false, Some("無法讀取句翎簡繁設定".into())),
         };
+        let full_width = read_full_width(&dir).unwrap_or_else(|_| {
+            notice = Some("無法讀取標點設定".into());
+            false
+        });
         let auto_select = storage::read_auto_select(&dir).unwrap_or_else(|_| {
             notice = Some("無法讀取自動選字設定".into());
             false
@@ -57,6 +67,7 @@ impl Engine {
         Self {
             dir,
             simplified,
+            full_width,
             composition,
             candidates: None,
             phrases: None,
@@ -77,6 +88,7 @@ impl Engine {
         self.notice = None;
         match action {
             Action::Toggle => self.toggle(),
+            Action::Width => self.toggle_width(),
             Action::OpenPicker => {
                 self.clear();
                 match Picker::open(&self.dir, self.simplified) {
@@ -166,6 +178,10 @@ impl Engine {
     }
 
     pub fn refresh_mode(&mut self) {
+        match read_full_width(&self.dir) {
+            Ok(value) => self.full_width = value,
+            Err(_) => self.notice = Some("無法讀取標點設定".into()),
+        }
         match storage::read_auto_select(&self.dir) {
             Ok(value) => self.set_auto_select(value),
             Err(_) => self.notice = Some("無法讀取自動選字設定".into()),
@@ -173,6 +189,28 @@ impl Engine {
         match storage::read_mode(&self.dir) {
             Ok(mode) => self.simplified = mode,
             Err(_) => self.notice = Some("無法讀取句翎簡繁設定".into()),
+        }
+    }
+
+    pub fn full_width(&self) -> bool {
+        self.full_width
+    }
+
+    pub fn width_label(&self) -> &'static str {
+        if self.full_width {
+            "全形"
+        } else {
+            "半形"
+        }
+    }
+
+    pub fn toggle_width(&mut self) {
+        let next = !self.full_width;
+        if save_full_width(&self.dir, next).is_ok() {
+            self.full_width = next;
+            self.notice = None;
+        } else {
+            self.notice = Some("無法儲存標點設定".into());
         }
     }
 
@@ -233,6 +271,9 @@ impl Engine {
     }
 
     fn action(&self, vk: u16, shift: bool, ctrl: bool) -> Option<Action> {
+        if vk == SPACE && shift && !ctrl {
+            return Some(Action::Width);
+        }
         if ctrl && shift && vk == u16::from(b'G') {
             return Some(Action::Toggle);
         }
@@ -246,7 +287,7 @@ impl Engine {
                 return None;
             }
             return ascii
-                .and_then(|key| punctuation(key, true))
+                .and_then(|key| punctuation(key, true, self.full_width))
                 .map(Action::Punctuation);
         }
         if vk == ESC {
@@ -305,6 +346,6 @@ impl Engine {
                 return (!self.composition.pending.is_empty()).then_some(Action::Tone(tone));
             }
         }
-        punctuation(key, false).map(Action::Punctuation)
+        punctuation(key, false, self.full_width).map(Action::Punctuation)
     }
 }

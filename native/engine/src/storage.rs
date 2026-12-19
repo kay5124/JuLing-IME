@@ -14,6 +14,22 @@ const STARTER: &str = concat!(
     "thanks|致謝|謝謝您的耐心等候。\r\n",
 );
 
+pub fn read_full_width(dir: &Path) -> io::Result<bool> {
+    match fs::read_to_string(dir.join("width.txt")) {
+        Ok(value) => match value.trim() {
+            "full" => Ok(true),
+            "half" => Ok(false),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "標點設定無效")),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn save_full_width(dir: &Path, full: bool) -> io::Result<()> {
+    write_new(dir, "width.txt", if full { "full" } else { "half" }, true)
+}
+
 pub fn read_auto_select(dir: &Path) -> io::Result<bool> {
     match fs::read_to_string(dir.join("autoselect.txt")) {
         Ok(value) => match value.trim() {

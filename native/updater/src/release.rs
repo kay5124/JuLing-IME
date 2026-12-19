@@ -127,10 +127,11 @@ pub fn download(check_current: bool) -> Option<Option<Package>> {
         .into();
     let release: Value = serde_json::from_slice(&fetch(&agent, LATEST, 1024 * 1024)?).ok()?;
     let tag = release["tag_name"].as_str()?;
+    version(tag.strip_prefix('v')?)?;
+    let (size, expected) = metadata(&release)?;
     if !newer(tag, VERSION) && !(check_current && tag == format!("v{VERSION}")) {
         return Some(None);
     }
-    let (size, expected) = metadata(&release)?;
     let url = format!("https://github.com/kay5124/JuLing-IME/releases/download/{tag}/{ASSET}");
     let sig = fetch(&agent, &format!("{url}.sig"), 64)?;
     let data = fetch(&agent, &url, size)?;

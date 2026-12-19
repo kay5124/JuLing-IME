@@ -5,8 +5,9 @@ const { KeyFromKeyboardEvent } = require("../vendor/McBopomofoWeb/src/pime_keys"
 const PhrasePicker = require("./phrases");
 const storage = require("./storage");
 
-const commands = {language: 1, convert: 2, edit: 3};
+const commands = {language: 1, convert: 2, edit: 3, width: 4};
 let preferredMode = false;
+let preferredWidth = false;
 const icon = name => path.join(__dirname, "icons", name + ".ico");
 const empty = () => ({compositionString: "", compositionCursor: 0, commitString: "",
   showCandidates: false, candidateList: [], candidateCursor: 0, hideMessage: true});
@@ -50,6 +51,11 @@ class Session {
     this.shift = false;
   }
 
+  syncWidth() {
+    this.fullWidth = preferredWidth;
+    this.engine.setHalfWidthPunctuationEnabled(!this.fullWidth);
+  }
+
   buttons(add = false) {
     const image = icon(!this.open ? "close" : this.english ? "eng" : this.simplified ? "simC" : "traC");
     const items = [{id: "switch-lang", icon: image, commandId: commands.language, tooltip: "中英文切換"}];
@@ -60,6 +66,12 @@ class Session {
   }
 
   command(id, fromKey = false) {
+    if (id === commands.width) {
+      storage.setFullWidth(!preferredWidth);
+      preferredWidth = !preferredWidth;
+      this.syncWidth();
+      return fromKey ? message(this.fullWidth ? "全形標點" : "半形標點") : {};
+    }
     if (id === commands.edit) {
       storage.edit();
       return {};
@@ -81,9 +93,10 @@ class Session {
     const ctrl = !!(keys[17] & 128), shift = !!(keys[16] & 128);
     const char = String.fromCharCode(charCode);
     const idle = !this.ui.compositionString && !this.ui.showCandidates;
-    this.shift = vk === 16 && !ctrl && idle && !this.picker;
+    this.shift = [16, 160, 161].includes(vk) && !ctrl && idle && !this.picker;
     if (!this.open || (keys[18] & 128) || (keys[91] & 128) || (keys[92] & 128)) return null;
-    if ([16, 17, 18, 91, 92].includes(vk)) return null;
+    if ([16, 160, 161, 17, 18, 91, 92].includes(vk)) return null;
+    if (shift && !ctrl && vk === 32) return this.command(commands.width, true);
     if (ctrl && shift && vk === 71) return this.command(commands.convert, true);
     if (ctrl && shift && vk === 186) return {editLibrary: true};
     if (this.english || (keys[20] & 1)) return null;
@@ -114,12 +127,15 @@ class Session {
         this.clear();
         this.open = true;
         preferredMode = storage.simplified();
+        preferredWidth = storage.fullWidth();
+        this.syncWidth();
         this.simplified = preferredMode;
         return {...this.buttons(true), setSelKeys: "123456789", openKeyboard: this.open,
           customizeUI: {candPerRow: 1, candFontSize: 16, candFontName: "Microsoft JhengHei", candUseCursor: true}};
       case "onMenu":
         return {return: [
           {id: commands.convert, text: "簡繁模式：" + (this.simplified ? "簡體" : "繁體") + "    Ctrl+Shift+G"},
+          {id: commands.width, text: (this.fullWidth ? "全形" : "半形") + "標點    Shift + 空白鍵"},
           {id: commands.edit, text: "編輯話術庫…    Ctrl+Shift+;"},
           {text: "叫出話術庫    ;; 或 Ctrl+;"}
         ]};
@@ -141,7 +157,7 @@ class Session {
       }
       case "filterKeyUp":
         this.pending = null;
-        if (req.keyCode === 16 && this.shift) {
+        if ([16, 160, 161].includes(req.keyCode) && this.shift) {
           this.shift = false;
           return this.command(commands.language);
         }
@@ -172,6 +188,7 @@ module.exports = {
     const base = {success: true, seqNum: req.seqNum, return: false};
     try {
       const session = state.session;
+      if (session.fullWidth !== preferredWidth) session.syncWidth();
       const sync = session.simplified !== preferredMode && !session.picker &&
         !session.ui.compositionString && ["filterKeyDown", "onMenu", "onCommand"].includes(req.method);
       if (sync) session.simplified = preferredMode;

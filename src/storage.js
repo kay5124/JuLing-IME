@@ -30,6 +30,15 @@ function setSimplified(enabled) {
   fs.writeFileSync(path.join(folder(), "mode.txt"), enabled ? "simplified" : "traditional");
 }
 
+function fullWidth() {
+  const file = path.join(folder(), "width.txt");
+  return fs.existsSync(file) && fs.readFileSync(file, "utf8").trim() === "full";
+}
+
+function setFullWidth(enabled) {
+  fs.writeFileSync(path.join(folder(), "width.txt"), enabled ? "full" : "half");
+}
+
 function phrasePath() {
   const file = path.join(folder(), "phrases.txt");
   if (!fs.existsSync(file)) fs.writeFileSync(file, "\ufeff" + starter, {flag: "wx"});
@@ -65,4 +74,4 @@ function readPhrases() {
   return entries;
 }
 
-module.exports = {simplified, setSimplified, edit, readPhrases};
+module.exports = {simplified, setSimplified, fullWidth, setFullWidth, edit, readPhrases};

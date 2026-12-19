@@ -67,6 +67,19 @@ test("切簡體後仍以繁體組字選字，提交才轉簡體，重開保留�
   assert.equal(c.key(13).commitString, "中國");
 });
 
+test("半形標點預設、Shift 空白切換與跨視窗選單同步", () => {
+  const a = client();
+  const b = client();
+  const width = app => app.call("onMenu").return.find(item => item.text.includes("標點"));
+  assert.match(width(a).text, /半形.*Shift/);
+  assert.match(a.key(32, [16], true, 32).showMessage.message, /全形/);
+  assert.match(width(b).text, /全形/);
+  assert.match(width(client()).text, /全形/);
+  b.call("onCommand", {id: width(b).id});
+  assert.match(width(a).text, /半形/);
+  assert.equal(fs.readFileSync(path.join(path.dirname(file), "width.txt"), "utf8"), "half");
+});
+
 test("選單與編輯快捷鍵共用圖形話術庫，過濾按鍵不重複啟動", (t) => {
   const opened = t.mock.method(require("node:child_process"), "execFile", () => {});
   const a = client();

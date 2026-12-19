@@ -55,7 +55,7 @@ pub fn ascii(vk: u16, shift: bool) -> Option<u8> {
     Some(if shift { shifted } else { plain })
 }
 
-pub fn punctuation(key: u8, ctrl: bool) -> Option<&'static str> {
+pub fn punctuation(key: u8, ctrl: bool, full: bool) -> Option<&'static str> {
     use crate::dictionary::words;
 
     if key.is_ascii_alphanumeric() || key.is_ascii_whitespace() {
@@ -63,12 +63,24 @@ pub fn punctuation(key: u8, ctrl: bool) -> Option<&'static str> {
     }
     let ch = char::from(key);
     if ctrl {
-        return words(format!("_ctrl_punctuation_{ch}").as_bytes())
-            .next()
-            .map(|(word, _)| word);
+        let (mark, _) = words(format!("_ctrl_punctuation_{ch}").as_bytes()).next()?;
+        return Some(match (full, mark) {
+            (false, "，") => ",",
+            (false, "。") => ".",
+            (false, "？") => "?",
+            (false, "；") => ";",
+            (false, "！") => "!",
+            (false, "、") => "\\",
+            _ => mark,
+        });
     }
-    words(format!("_punctuation_Standard_{ch}").as_bytes())
+    let prefix = if full {
+        "_punctuation"
+    } else {
+        "_half_punctuation"
+    };
+    words(format!("{prefix}_Standard_{ch}").as_bytes())
         .next()
-        .or_else(|| words(format!("_punctuation_{ch}").as_bytes()).next())
+        .or_else(|| words(format!("{prefix}_{ch}").as_bytes()).next())
         .map(|(word, _)| word)
 }

@@ -42,7 +42,7 @@ impl State {
         let sink = self.sink.borrow().clone();
         if let Some(sink) = sink {
             unsafe {
-                let _ = sink.OnUpdate(TF_LBI_TEXT | TF_LBI_ICON);
+                let _ = sink.OnUpdate(TF_LBI_TEXT | TF_LBI_ICON | TF_LBI_TOOLTIP);
             }
         }
     }
@@ -52,16 +52,38 @@ impl State {
         self.update_icon();
     }
 
+    fn refresh(&self) {
+        if let Ok(mut engine) = self.engine.try_borrow_mut() {
+            engine.refresh_mode();
+        }
+        self.update_icon();
+    }
+
+    pub fn toggle_width(&self) {
+        let Ok(mut engine) = self.engine.try_borrow_mut() else {
+            return;
+        };
+        engine.toggle_width();
+        let view = engine.view();
+        let width = engine.width_label();
+        drop(engine);
+        self.update_icon();
+        if !view.is_empty() {
+            self.popup.show_input(&view, None, width);
+        }
+    }
+
     pub fn toggle(&self) {
         let Ok(mut engine) = self.engine.try_borrow_mut() else {
             return;
         };
         engine.toggle();
         let view = engine.view();
+        let width = engine.width_label();
         drop(engine);
         self.update_icon();
         if !view.is_empty() {
-            self.popup.show(&view, None)
+            self.popup.show_input(&view, None, width)
         }
     }
 
@@ -71,44 +93,56 @@ impl State {
         };
         engine.toggle_auto_select();
         let view = engine.view();
+        let width = engine.width_label();
         drop(engine);
         if view.is_empty() {
             self.popup.hide();
         } else {
-            self.popup.show(&view, None);
+            self.popup.show_input(&view, None, width);
         }
     }
 
-    fn editor_path(&self) -> Option<std::path::PathBuf> {
+    fn tool_path(&self, name: &str) -> Option<std::path::PathBuf> {
         use std::os::windows::ffi::OsStringExt;
         if self.secure.get() {
             return None;
         }
-        let editor = unsafe {
-            crate::registration::installed_path(concat!(
-                "JuLingEditor-",
-                env!("CARGO_PKG_VERSION"),
-                ".exe"
-            ))
-        };
+        if let Some(file) = crate::installed::current_tool(name) {
+            return Some(file);
+        }
+        let file = format!("{name}-{}.exe", env!("CARGO_PKG_VERSION"));
+        let editor = unsafe { crate::registration::installed_path(&file) };
         let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&editor.ok()?));
         path.is_absolute().then_some(path)
     }
 
     pub fn edit(&self) {
+        self.launch("JuLingEditor", &[]);
+    }
+
+    pub fn settings(&self) {
+        self.launch("JuLingEditor", &["--settings", env!("CARGO_PKG_VERSION")]);
+    }
+
+    pub fn check_update(&self) {
+        self.launch("JuLingUpdate", &["--interactive"]);
+    }
+
+    fn launch(&self, name: &str, args: &[&str]) {
         if self.secure.get() {
             return;
         }
         self.reset();
-        let started = self.editor_path().and_then(|exe| {
+        let started = self.tool_path(name).and_then(|exe| {
             std::process::Command::new(&exe)
+                .args(args)
                 .current_dir(exe.parent()?)
                 .spawn()
                 .ok()
         });
         if started.is_none() {
             self.popup
-                .show("無法開啟話術庫，請從開始功能表開啟「句翎話術庫」。", None);
+                .show("無法開啟，請從開始功能表開啟「句翎設定」。", None);
         }
     }
 }
@@ -233,6 +267,9 @@ impl Key {
     fn toggle(self) -> bool {
         self.ctrl && self.shift && self.vk == 71
     }
+    fn width(self) -> bool {
+        !self.ctrl && self.shift && self.vk == 32
+    }
     pub(crate) fn shift_key(self) -> bool {
         matches!(self.vk, 16 | 160 | 161)
     }
@@ -266,7 +303,7 @@ impl Tip_Impl {
         if self.state.secure.get() || k.other || edit::blocked(ctx) {
             return false;
         }
-        if k.toggle() || k.editor() {
+        if k.toggle() || k.editor() || k.width() {
             return true;
         }
         if self.state.english.get() {
@@ -287,10 +324,7 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
         if !foreground.as_bool() {
             self.cancel()
         } else {
-            if let Ok(mut engine) = self.state.engine.try_borrow_mut() {
-                engine.refresh_mode();
-            }
-            self.state.update_icon();
+            self.state.refresh();
         }
         Ok(())
     }
@@ -340,10 +374,14 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
             return Ok(false.into());
         }
         let repeat = l.0 & (1 << 30) != 0;
-        if repeat && (k.editor() || k.toggle() || k.vk == 13 || k.vk == 186) {
+        if repeat && (k.editor() || k.toggle() || k.width() || k.vk == 13 || k.vk == 186) {
             return Ok(true.into());
         }
         self.swallow_up.set(Some(k.vk));
+        if k.width() {
+            self.state.toggle_width();
+            return Ok(true.into());
+        }
         if k.editor() {
             self.state.edit();
             return Ok(true.into());
@@ -409,8 +447,11 @@ impl ITfThreadMgrEventSink_Impl for Tip_Impl {
     fn OnUninitDocumentMgr(&self, _: Ref<ITfDocumentMgr>) -> Result<()> {
         Ok(())
     }
-    fn OnSetFocus(&self, _: Ref<ITfDocumentMgr>, _: Ref<ITfDocumentMgr>) -> Result<()> {
+    fn OnSetFocus(&self, current: Ref<ITfDocumentMgr>, _: Ref<ITfDocumentMgr>) -> Result<()> {
         self.cancel();
+        if current.as_ref().is_some() && !self.state.secure.get() {
+            self.state.refresh();
+        }
         Ok(())
     }
     fn OnPushContext(&self, _: Ref<ITfContext>) -> Result<()> {
@@ -426,12 +467,14 @@ impl ITfThreadMgrEventSink_Impl for Tip_Impl {
 #[test]
 fn editor_is_local_versioned_and_unavailable_in_secure_mode() {
     let tip = Tip::new();
-    let path = tip.state.editor_path().unwrap();
-    assert_eq!(path.parent(), std::env::current_exe().unwrap().parent());
-    assert_eq!(
-        path.file_name().unwrap().to_str().unwrap(),
-        concat!("JuLingEditor-", env!("CARGO_PKG_VERSION"), ".exe")
-    );
+    let path = tip.state.tool_path("JuLingEditor").unwrap();
+    assert!(path.is_absolute());
+    assert!(path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("JuLingEditor-"));
     tip.state.secure.set(true);
-    assert!(tip.state.editor_path().is_none());
+    assert!(tip.state.tool_path("JuLingEditor").is_none());
+    assert!(tip.state.tool_path("JuLingUpdate").is_none());
 }

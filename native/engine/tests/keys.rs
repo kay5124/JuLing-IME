@@ -197,9 +197,9 @@ fn backspace_cancel_and_punctuation_preserve_text() {
     assert!(engine.view().is_empty());
     type_keys(&mut engine, "5j4up ");
     assert!(engine.wants(0xBC, true, false));
-    assert_eq!(engine.press(0xBC, true, false).as_deref(), Some("注音，"));
+    assert_eq!(engine.press(0xBC, true, false).as_deref(), Some("注音,"));
     assert!(engine.wants(0xBE, false, true));
-    assert_eq!(engine.press(0xBE, false, true).as_deref(), Some("。"));
+    assert_eq!(engine.press(0xBE, false, true).as_deref(), Some("."));
     type_keys(&mut engine, "ji3");
     engine.clear();
     assert!(engine.view().is_empty());
@@ -237,9 +237,38 @@ fn simplified_converts_only_committed_text_and_is_persisted() {
     assert!(reopened.simplified());
     type_keys(&mut reopened, "5j/ eji6");
     assert_eq!(reopened.view(), "中國");
-    assert_eq!(reopened.press(0xBC, true, false).as_deref(), Some("中国，"));
+    assert_eq!(reopened.press(0xBC, true, false).as_deref(), Some("中国,"));
     reopened.toggle();
     assert!(!dir.engine().simplified());
+}
+
+#[test]
+fn punctuation_width_round_trip_without_committing_or_touching_phrases() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    let mut other = dir.engine();
+    assert_eq!(engine.width_label(), "半形");
+    for (vk, expected) in [(0xbc, ","), (0xbe, "."), (0x31, "!"), (0xbf, "?")] {
+        assert_eq!(engine.press(vk, true, false).as_deref(), Some(expected));
+    }
+    type_keys(&mut engine, "5j/ eji6");
+    assert!(engine.wants(32, true, false));
+    assert_eq!(engine.press(32, true, false), None);
+    assert_eq!(engine.view(), "中國");
+    assert_eq!(engine.width_label(), "全形");
+    assert!(dir.engine().full_width());
+    other.refresh_mode();
+    assert!(other.full_width());
+    for (vk, expected) in [(0xbc, "中國，"), (0xbe, "。"), (0x31, "！"), (0xbf, "？")] {
+        assert_eq!(engine.press(vk, true, false).as_deref(), Some(expected));
+    }
+    type_keys(&mut engine, ";;wait");
+    engine.press(32, true, false);
+    assert_eq!(
+        key(&mut engine, ENTER).as_deref(),
+        Some("請稍候，我幫您確認。")
+    );
+    assert!(!dir.engine().full_width());
 }
 
 #[test]

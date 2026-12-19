@@ -1,0 +1,28 @@
+#pragma code_page(65001)
+#define NAME_(x) #x
+#define NAME(x) NAME_(x)
+
+1 ICON "JuLing.ico"
+1 VERSIONINFO
+ FILEVERSION VER_NUM
+ PRODUCTVERSION VER_NUM
+ FILEOS 0x40004
+ FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040404B0"
+        BEGIN
+            VALUE "CompanyName", "kay5124"
+            VALUE "FileDescription", "句翎設定與話術庫"
+            VALUE "FileVersion", NAME(VER_TEXT)
+            VALUE "InternalName", "JuLingEditor"
+            VALUE "ProductName", "句翎注音"
+            VALUE "ProductVersion", NAME(VER_TEXT)
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0404, 1200
+    END
+END

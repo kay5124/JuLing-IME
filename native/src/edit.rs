@@ -217,6 +217,7 @@ impl Edit {
             engine.press(key.vk, key.shift, key.ctrl)
         };
         let view = engine.view();
+        let width = engine.width_label();
         drop(engine);
         if self.epoch != self.state.epoch.get() || !self.target.current(&self.state) {
             return Err(TF_E_DISCONNECTED.into());
@@ -235,7 +236,7 @@ impl Edit {
                 range: Some(range),
                 ..self.target.clone()
             }));
-            self.state.popup.show(&view, pos);
+            self.state.popup.show_input(&view, pos, width);
         } else {
             self.state.origin.take();
             self.state.popup.hide();

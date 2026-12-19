@@ -48,7 +48,10 @@ impl ITfLangBarItem_Impl for Menu_Impl {
         Ok(())
     }
     fn GetTooltipString(&self) -> Result<BSTR> {
-        Ok(BSTR::from(format!("{DISPLAY_NAME}　Ctrl + ;").as_str()))
+        let width = self.state.engine.borrow().width_label();
+        Ok(BSTR::from(
+            format!("{DISPLAY_NAME}　{width}標點　Shift + 空白鍵").as_str(),
+        ))
     }
 }
 
@@ -57,40 +60,30 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
         Ok(())
     }
     fn InitMenu(&self, menu: Ref<ITfMenu>) -> Result<()> {
-        let simple = self.state.engine.borrow().simplified();
-        let auto = self.state.engine.borrow().auto_select();
+        let mut engine = self.state.engine.borrow_mut();
+        engine.refresh_mode();
+        let simple = engine.simplified();
+        let auto = engine.auto_select();
+        let width = engine.width_label();
+        drop(engine);
+        let width_text = format!("目前{width}標點　Shift + 空白鍵");
+        let version = concat!("句翎設定…　v", env!("CARGO_PKG_VERSION"));
+        let checked = |flag: bool| if flag { TF_LBMENUF_CHECKED } else { 0 };
         let items = [
-            (
-                1,
-                if simple {
-                    "切換為繁體　Ctrl+Shift+G"
-                } else {
-                    "切換為簡體　Ctrl+Shift+G"
-                },
-            ),
-            (2, "編輯話術庫…　Ctrl+Shift+;"),
-            (
-                4,
-                if auto {
-                    "關閉自動選字"
-                } else {
-                    "開啟自動選字"
-                },
-            ),
-            (
-                3,
-                if self.state.english.get() {
-                    "切換為中文　Shift"
-                } else {
-                    "切換為英文　Shift"
-                },
-            ),
+            (1, checked(simple), "簡體輸出　Ctrl+Shift+G"),
+            (5, 0, width_text.as_str()),
+            (4, checked(auto), "自動選字"),
+            (3, checked(self.state.english.get()), "英文輸入　Shift"),
+            (0, TF_LBMENUF_SEPARATOR, ""),
+            (2, 0, "編輯話術庫…　Ctrl+Shift+;"),
+            (6, 0, version),
+            (7, 0, "檢查更新…"),
         ];
-        for (id, text) in items {
+        for (id, flags, text) in items {
             unsafe {
                 menu.ok()?.AddMenuItem(
                     id,
-                    0,
+                    flags,
                     HBITMAP::default(),
                     HBITMAP::default(),
                     &text.encode_utf16().collect::<Vec<_>>(),
@@ -105,6 +98,9 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
             1 => self.state.toggle(),
             2 => self.state.edit(),
             4 => self.state.toggle_auto_select(),
+            5 => self.state.toggle_width(),
+            6 => self.state.settings(),
+            7 => self.state.check_update(),
             3 => {
                 self.state.reset();
                 self.state.change_language();
@@ -126,14 +122,16 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
         unsafe { LoadImageW(None, &file, IMAGE_ICON, 16, 16, LR_LOADFROMFILE).map(|h| HICON(h.0)) }
     }
     fn GetText(&self) -> Result<BSTR> {
-        Ok(if self.state.english.get() {
+        let engine = self.state.engine.borrow();
+        let language = if self.state.english.get() {
             "英"
-        } else if self.state.engine.borrow().simplified() {
-            "简"
+        } else if engine.simplified() {
+            "簡"
         } else {
             "繁"
-        }
-        .into())
+        };
+        let width = if engine.full_width() { "全" } else { "半" };
+        Ok(BSTR::from(format!("{language}{width}").as_str()))
     }
 }
 

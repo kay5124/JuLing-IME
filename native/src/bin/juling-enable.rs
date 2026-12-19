@@ -37,7 +37,7 @@ unsafe fn desktop_user() -> Result<()> {
     present.ok()
 }
 
-unsafe fn check_enabled() -> Result<()> {
+unsafe fn check_enabled(make_default: bool) -> Result<()> {
     let profiles: ITfInputProcessorProfiles =
         CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
     let name = profiles.GetLanguageProfileDescription(&CLASS, LANG, &PROFILE)?;
@@ -46,7 +46,22 @@ unsafe fn check_enabled() -> Result<()> {
     }
     profiles
         .IsEnabledLanguageProfile(&CLASS, LANG, &PROFILE)?
-        .ok()
+        .ok()?;
+    if make_default {
+        profiles.SetDefaultLanguageProfile(LANG, &CLASS, &PROFILE)?;
+        let mut class = GUID::zeroed();
+        let mut profile = GUID::zeroed();
+        profiles.GetDefaultLanguageProfile(
+            LANG,
+            &GUID_TFCAT_TIP_KEYBOARD,
+            &mut class,
+            &mut profile,
+        )?;
+        if (class, profile) != (CLASS, PROFILE) {
+            return Err(E_FAIL.into());
+        }
+    }
+    Ok(())
 }
 
 const ILOT_UNINSTALL: u32 = 1;
@@ -68,13 +83,17 @@ unsafe fn run(operation: Option<u32>) -> Result<()> {
     if let Some(flags) = operation {
         type InstallTip = unsafe extern "system" fn(PCWSTR, u32) -> BOOL;
         let install: InstallTip = std::mem::transmute(address);
-        install(PCWSTR(HSTRING::from(tip()).as_ptr()), flags).ok()?;
+        let id = HSTRING::from(tip());
+        install(PCWSTR(id.as_ptr()), flags).ok()?;
         if flags == ILOT_UNINSTALL {
             return Ok(());
         }
+        let address = GetProcAddress(module, s!("SetDefaultLayoutOrTip")).ok_or(E_FAIL)?;
+        let set_default: InstallTip = std::mem::transmute(address);
+        set_default(PCWSTR(id.as_ptr()), 0).ok()?;
     }
     CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-    let result = check_enabled();
+    let result = check_enabled(operation == Some(ILOT_DEFPROFILE));
     CoUninitialize();
     result
 }

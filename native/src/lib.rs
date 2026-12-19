@@ -9,6 +9,7 @@ use windows::{
 };
 
 mod edit;
+mod installed;
 mod menu;
 mod popup;
 mod profile;

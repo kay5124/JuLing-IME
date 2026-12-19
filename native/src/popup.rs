@@ -104,7 +104,14 @@ impl Popup {
     }
 
     pub fn show(&self, text: &str, at: Option<POINT>) {
-        let view = View::parse(text);
+        self.show_input(text, at, "");
+    }
+
+    pub fn show_input(&self, text: &str, at: Option<POINT>, width: &str) {
+        let mut view = View::parse(text);
+        if !view.is_empty() && view.hint.is_empty() {
+            view.hint = width.to_owned();
+        }
         if view.is_empty() || unsafe { self.update(text, &view, at) }.is_err() {
             self.hide();
         }

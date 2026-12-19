@@ -100,7 +100,7 @@ fn receive(id: &str, size: usize) -> Option<Vec<u8>> {
     }
 }
 
-pub fn request(package: &Package) -> Option<()> {
+pub fn request(package: &Package) -> Option<bool> {
     let id = nonce()?;
     let _mapping = share(&id, &package.data)?;
     let exe = HSTRING::from(env::current_exe().ok()?.as_os_str());
@@ -121,7 +121,7 @@ pub fn request(package: &Package) -> Option<()> {
     };
     unsafe {
         if let Err(error) = ShellExecuteExW(&mut info) {
-            return (error.code() == ERROR_CANCELLED.to_hresult()).then_some(());
+            return (error.code() == ERROR_CANCELLED.to_hresult()).then_some(false);
         }
         if info.hProcess.is_invalid() {
             return None;
@@ -132,7 +132,7 @@ pub fn request(package: &Package) -> Option<()> {
         }
         let mut code = 0;
         GetExitCodeProcess(process.0, &mut code).ok()?;
-        (code == 0).then_some(())
+        (code == 0).then_some(true)
     }
 }
 

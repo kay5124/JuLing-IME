@@ -11,6 +11,9 @@ foreach ($required in @(
     'ValueData: "{code:BinaryDir}\JuLing32-{#Ver}.dll"',
     'ValueData: """{code:BinaryDir}\JuLingUpdate-{#Ver}.exe"""',
     'Filename: "{code:BinaryDir}\JuLingEditor-{#Ver}.exe"',
+    'Parameters: "--settings"; IconFilename: "{code:BinaryDir}\JuLing.ico"',
+    'AppUserModelID: "JuLing.IME.Settings"', 'AppUserModelID: "JuLing.IME.Library"',
+    'UninstallDisplayName=', 'UninstallDisplayIcon={code:BinaryDir}\JuLing.ico',
     'ExecAsOriginalUser(', "'--enable'", 'Parameters: "--remove"; RunOnceId: "JuLingRemoveKeyboard"'
 )) {
     if (!$scriptText.Contains($required)) { throw "Missing installer contract: $required" }
@@ -38,6 +41,17 @@ try {
     foreach ($slot in 1, 2) {
         Invoke-FileInstall
         $dir = Join-Path $sandbox "versions\$Version-$slot"
+        $shell = New-Object -ComObject WScript.Shell
+        $links = @(Get-ChildItem -LiteralPath "$sandbox\menu" -Filter '*.lnk' | ForEach-Object {
+            $shell.CreateShortcut($_.FullName)
+        })
+        if ($links.Count -ne 2 -or @($links | Where-Object Arguments -eq '--settings').Count -ne 1) {
+            throw 'Expected separate settings and library shortcuts'
+        }
+        foreach ($link in $links) {
+            if ($link.TargetPath -ne "$dir\JuLingEditor-$Version.exe" -or
+                $link.IconLocation.Split(',')[0] -ne "$dir\JuLing.ico") { throw 'Stale shortcut target or icon' }
+        }
         foreach ($file in "JuLing64-$Version.dll", "JuLing32-$Version.dll", "JuLingEditor-$Version.exe",
                           "JuLingUpdate-$Version.exe", 'juling-enable.exe', 'JuLing.ico', 'traC.ico', 'simC.ico', 'eng.ico') {
             Lock-InstalledFile (Join-Path $dir $file)
@@ -53,6 +67,7 @@ try {
     $locks.Clear()
     $result = Start-Process -FilePath "$sandbox\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -WindowStyle Hidden -Wait -PassThru
     if ($result.ExitCode -ne 0 -or (Test-Path -LiteralPath "$sandbox\versions")) { throw 'Uninstall left installed versions' }
+    if (Test-Path "$sandbox\menu\*.lnk") { throw 'Uninstall left shortcuts' }
     if (!(Test-Path -LiteralPath "$sandbox\Wheat64-0.2.0.dll")) { throw 'Uninstall removed an unmanaged file' }
     Write-Output 'Locked upgrade, same-version reinstall and uninstall passed.'
 } finally {
