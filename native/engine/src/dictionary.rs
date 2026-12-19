@@ -62,33 +62,72 @@ fn indexed_predictions(key: &str) -> impl Iterator<Item = (&'static str, &'stati
     std::iter::from_fn(move || Some((tokens.next()?, tokens.next()?.as_bytes().as_chunks::<2>().0)))
 }
 
+fn continuations<'a>(text: &str, keys: &'a [[u8; 2]]) -> impl Iterator<Item = Prediction> + 'a {
+    let built_in = indexed_predictions(&format!("{text}+"));
+    let original = indexed_predictions(&format!("{text}:"))
+        .filter_map(move |(word, sounds)| Some((word, sounds.strip_prefix(keys)?)));
+    built_in
+        .chain(original)
+        .map(move |(word, append)| Prediction {
+            text: word,
+            replace: keys.len(),
+            append,
+        })
+}
+
+fn extend_distinct(
+    items: &mut Vec<Prediction>,
+    mut candidates: impl Iterator<Item = Prediction>,
+    limit: usize,
+) {
+    while items.len() < limit {
+        let Some(item) = candidates.next() else { break };
+        if !items.iter().any(|p| p.text == item.text) {
+            items.push(item);
+        }
+    }
+}
+
+fn matches_readings(word: &str, keys: &[[u8; 2]]) -> bool {
+    word.chars().zip(keys).all(|(ch, key)| {
+        let mut buf = [0; 4];
+        let character = ch.encode_utf8(&mut buf);
+        WORDS.get(key).is_some_and(|values| {
+            values
+                .split_ascii_whitespace()
+                .step_by(2)
+                .any(|w| w == character)
+        })
+    })
+}
+
 pub fn completed(text: &str, keys: &[[u8; 2]]) -> Vec<Prediction> {
-    let mut seen = std::collections::HashSet::new();
+    if keys.is_empty() || text.chars().count() != keys.len() {
+        return Vec::new();
+    }
     let mut alternatives = words(keys.as_flattened())
         .filter(|&(word, _)| {
             word != text
                 && word.chars().count() == keys.len()
                 && !word.contains(|c: char| c.is_ascii())
-                && seen.insert(word)
+                && (keys.len() == 1 || matches_readings(word, keys))
         })
         .map(|(word, _)| Prediction {
             text: word,
             replace: keys.len(),
             append: &[],
         });
-    let continuations = indexed_predictions(&format!("{text}:")).filter_map(|(word, sounds)| {
-        Some(Prediction {
-            text: word,
-            replace: keys.len(),
-            append: sounds.strip_prefix(keys)?,
-        })
-    });
-    let mut items: Vec<_> = alternatives.by_ref().take(3).collect();
-    items.extend(
-        continuations
-            .chain(alternatives)
-            .take(PAGE_SIZE - items.len()),
-    );
+    let mut items = Vec::new();
+    extend_distinct(&mut items, alternatives.by_ref(), 3);
+    let homophones = items.len();
+    let mut direct = continuations(text, keys);
+    items.extend(direct.next());
+    if keys.len() > 1 {
+        for i in 0..homophones {
+            items.extend(continuations(items[i].text, keys).next());
+        }
+    }
+    extend_distinct(&mut items, direct.chain(alternatives), PAGE_SIZE);
     items
 }
 
@@ -191,6 +230,33 @@ mod tests {
     fn duplicate_homophones_only_occupy_one_slot() {
         let choices = completed("平城", b"EM=M".as_chunks::<2>().0);
         assert_eq!(choices.iter().filter(|item| item.text == "平成").count(), 1);
+    }
+
+    #[test]
+    fn completed_choices_preserve_readings_and_replace_only_the_input() {
+        for (text, sounds, expected, suffix) in [
+            ("你好", r"\O:W", "妳好嗎", "Zo"),
+            ("你好", r"\O:W", "你好請問", "0]Vj"),
+            ("請稍等", "0]18a\\", "請稍等一下", "u?L`"),
+            ("謝謝您", "gcGs8K", "謝謝您的耐心", "nqSd_;"),
+            ("中國", "9>WB", "中國大陸", "|_S_"),
+        ] {
+            let keys = sounds.as_bytes().as_chunks::<2>().0;
+            let items = completed(text, keys);
+            let selected = items.iter().find(|p| p.text == expected).unwrap();
+            assert_eq!(selected.append.as_flattened(), suffix.as_bytes());
+            for item in items {
+                assert_eq!(item.replace, keys.len());
+                assert_eq!(item.text.chars().count(), keys.len() + item.append.len());
+                for (ch, key) in item.text.chars().zip(keys.iter().chain(item.append)) {
+                    assert!(
+                        words(key).any(|(word, _)| word == ch.to_string()),
+                        "{} {ch}",
+                        item.text
+                    );
+                }
+            }
+        }
     }
 
     #[test]

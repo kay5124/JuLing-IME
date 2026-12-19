@@ -18,6 +18,7 @@ const SPECIAL_PREFIXES: [&str; 7] = [
 fn main() {
     println!("cargo:rerun-if-env-changed=JULING_ROOT");
     println!("cargo:rerun-if-changed=LICENSE-McBopomofo.txt");
+    println!("cargo:rerun-if-changed=continuations.txt");
     let root = env::var_os("JULING_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../.."));
@@ -42,7 +43,70 @@ fn main() {
     write_index(&out, "words", data.iter());
     write_index(&out, "readings", readings.iter());
     write_index(&out, "context", context_index(&data).iter());
-    write_index(&out, "predictions", prediction_index(&data).iter());
+    let mut predictions = prediction_index(&data);
+    add_continuations(&data, &mut predictions);
+    write_index(&out, "predictions", predictions.iter());
+}
+
+fn add_continuations(data: &BTreeMap<String, String>, predictions: &mut BTreeMap<String, String>) {
+    let mut syllables = BTreeMap::new();
+    for key in data.keys().filter(|key| key.len() == 2) {
+        let mut reading = decode(key).unwrap();
+        let tone = order(key.as_bytes()[0], key.as_bytes()[1]) / 1232;
+        reading.push_str(["", "ˊ", "ˇ", "ˋ", "˙"][tone]);
+        syllables.insert(reading, key);
+    }
+    let mut rules = BTreeMap::new();
+    for line in include_str!("continuations.txt").lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let Some(prefix) = fields.next() else {
+            continue;
+        };
+        let mut endings = Vec::new();
+        for field in fields {
+            let (text, sounds) = field.split_once('/').expect("接續詞缺少注音");
+            assert_eq!(text.chars().count(), sounds.split('-').count(), "{field}");
+            let mut keys = String::new();
+            for (ch, sound) in text.chars().zip(sounds.split('-')) {
+                let key = syllables
+                    .get(sound)
+                    .unwrap_or_else(|| panic!("未知讀音 {sound}"));
+                assert!(
+                    contains_word(&data[*key], &ch.to_string()),
+                    "詞庫沒有 {ch} 的讀音 {sound}"
+                );
+                keys.push_str(key);
+            }
+            endings.push((text, keys));
+        }
+        assert!(
+            rules.insert(prefix, endings).is_none(),
+            "重複接續詞 {prefix}"
+        );
+    }
+
+    // Prediction 借用靜態字串，建置時先把詞尾接續展開成保留前文的完整候選。
+    for prefix in rules.keys() {
+        let endings = prefix
+            .char_indices()
+            .find_map(|(i, _)| rules.get(&prefix[i..]).filter(|row| !row.is_empty()))
+            .unwrap_or_else(|| panic!("找不到 {prefix} 可接續的詞尾"));
+        for (text, keys) in endings {
+            let word = format!("{prefix}{text}");
+            for (i, (split, _)) in text.char_indices().enumerate() {
+                let start = &word[..prefix.len() + split];
+                let row = predictions.entry(format!("{start}+")).or_default();
+                row.push_str(&format!("{word} {} ", &keys[i * 2..]));
+            }
+        }
+    }
+}
+
+fn contains_word(values: &str, word: &str) -> bool {
+    values
+        .split_ascii_whitespace()
+        .step_by(2)
+        .any(|candidate| candidate == word)
 }
 
 type PredictionRows<'a> = BTreeMap<String, Vec<(f64, &'a str, &'a str)>>;
@@ -90,19 +154,20 @@ fn prediction_index(data: &BTreeMap<String, String>) -> BTreeMap<String, String>
             {
                 continue;
             }
+            let valid_readings = word.chars().enumerate().all(|(i, ch)| {
+                data.get(&key[2 * i..2 * i + 2])
+                    .is_some_and(|values| contains_word(values, ch.encode_utf8(&mut [0; 4])))
+            });
             for (i, (split, _)) in word.char_indices().enumerate() {
                 let tail = &word[split..];
                 let tail_key = &key[2 * i..];
-                if i > 0 {
+                if i > 0 && valid_readings {
                     rank_prediction(&mut rows, format!("{}:", &word[..split]), weight, word, key);
                 }
                 if i > 0
-                    && !data.get(tail_key).is_some_and(|values| {
-                        values
-                            .split_ascii_whitespace()
-                            .step_by(2)
-                            .any(|candidate| candidate == tail)
-                    })
+                    && !data
+                        .get(tail_key)
+                        .is_some_and(|values| contains_word(values, tail))
                 {
                     continue;
                 }
@@ -250,6 +315,10 @@ fn is_special(key: &str) -> bool {
         .any(|prefix| key.starts_with(prefix))
 }
 
+fn order(low: u8, high: u8) -> usize {
+    usize::from(low - 48) + 79 * usize::from(high - 48)
+}
+
 fn decode(key: &str) -> Option<String> {
     let mut reading = String::new();
     let mut bytes = key.bytes();
@@ -258,7 +327,7 @@ fn decode(key: &str) -> Option<String> {
         if !(48..=126).contains(&low) || !(48..=126).contains(&high) {
             return None;
         }
-        let order = usize::from(low - 48) + 79 * usize::from(high - 48);
+        let order = order(low, high);
         if order >= 6160 {
             return None;
         }
