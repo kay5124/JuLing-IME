@@ -4,6 +4,15 @@
 可寫路徑：native/,installer/,.claude/feature-scope/,.claude/land-check,.gitattributes,.gitignore,.gitmodules,README.md,assets/icon.svg,package.json,scripts/,src/,tests/,vendor/McBopomofoWeb
 
 ## 需求與驗收
+### v0.4.0 圖形話術庫
+- [ ] 選單、Ctrl + Shift + 分號、開始功能表共用獨立 Windows 編輯器，原本的話術檔與載入時機不變。
+- [ ] 新增、搜尋、複製、編輯、確認刪除。標題與內容必填，預填不重複的可改代碼。儲存保護原檔，空清單可再新增。
+- [ ] 只有畫面由 Opus 負責 native/editor/src/main.rs 與 ui/。主執行者負責 library.rs、建置、TSF、測試和發布。桌面驗證只使用離屏或隱藏視窗與隔離資料。
+- [ ] 發布 v0.4.0 EXE 和簽章，以 v0.3.0 更新程式驗證下載。保留舊設定，沒有新增持久設定。
+
+編輯器契約：native/editor/src/main.rs 宣告 mod library，使用 library::{Library, Entry}。Entry 可 Clone、Debug、PartialEq、Eq、Default，公開 code、title、text 三個 String。Library::open() -> Result<Self,String>，entries(&self) -> &[Entry]，suggest_code(&self) -> String，save(&mut self, index: Option<usize>, entry: Entry) -> Result<usize,String>，delete(&mut self, index: usize) -> Result<(),String>。索引以未篩選清單為準。編輯器與 UI 用 Rust 2021、windows 0.62.2。
+
+### v0.3.0
 v0.3.0 改名為句翎注音（JuLing IME）。公開倉庫為 JuLing-IME，安裝檔為 JuLing-IME-Setup.exe。保留 AppId、TSF 與 PIME 識別碼及原本的使用者目錄。
 ## v0.3.0 追加範圍
 - [x] 只在未送出的組字中依前後文重排同音詞，保護手動選字。預設開啟，選單切換後保存至個人資料夾的 autoselect.txt，啟用與重新取得焦點時讀取，不儲存輸入內容。
