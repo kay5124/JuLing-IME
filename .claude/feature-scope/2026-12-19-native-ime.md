@@ -1,14 +1,20 @@
-# Windows 原生小麥注音與安裝 EXE
+# Windows 原生句翎注音與安裝 EXE
 
 分支：wt/win-ime
-可寫路徑：native/,installer/,.claude/feature-scope/,.claude/land-check,.gitattributes,.gitignore,.gitmodules,README.md,package.json,scripts/,src/,tests/,vendor/McBopomofoWeb
+可寫路徑：native/,installer/,.claude/feature-scope/,.claude/land-check,.gitattributes,.gitignore,.gitmodules,README.md,assets/icon.svg,package.json,scripts/,src/,tests/,vendor/McBopomofoWeb
 
 ## 需求與驗收
+v0.3.0 改名為句翎注音（JuLing IME）。公開倉庫為 JuLing-IME，安裝檔為 JuLing-IME-Setup.exe。保留 AppId、TSF 與 PIME 識別碼及原本的使用者目錄。
+## v0.3.0 追加範圍
+- [ ] 候選窗由 native/src/popup.rs 負責，沿用 Popup::show(&self, text: &str, at: Option<POINT>) 與 hide，首行組字，後續行「▶ 1. 詞」或「  2. 詞」。直排、深淺色、反白、縮放、夾限、不搶焦點。獨立測試。
+- [ ] 原生更新程式獨立於 TSF，登入檢查 GitHub 正式版，僅下載較新、名稱正確且可驗證 SHA-256 的安裝檔，確認才安裝，失敗時不影響輸入法。測試版本、資產、雜湊與拒絕更新。
+- [ ] 安裝註冊登入啟動，移除時撤銷。文件及發版附下載與完整性驗證。無新業務資料、設定層或遠端寫入。
+- [ ] 更新路徑預審與交付審查。
 在 Windows 用台灣注音打字，首次繁體，可切簡體、搜尋和插入個人話術。安裝包包含原生 TSF 與詞庫，使用時不需要 Node、PIME 或 Rust 工具鏈。
 
 ## 口徑與契約
 - 既有 %APPDATA%/PIME/Wheat/mode.txt、phrases.txt 格式不變。簡繁切換立即保存，下次啟用讀回。Shift 切英文。話術只填入文字。
-- native/engine 為獨立 Rust 2021 crate wheat_engine。公開 Engine::new(dir: std::path::PathBuf) -> Self，wants(&self, vk: u16, shift: bool, ctrl: bool) -> bool，press(&mut self, vk: u16, shift: bool, ctrl: bool) -> Option<String>，clear(&mut self)，view(&self) -> String，simplified(&self) -> bool，toggle(&mut self)，edit(&self) -> std::io::Result<()>。vk 為 Windows 虛擬鍵，press 只回傳需要寫入的完整文字，view 為多行候選和組字，空字串隱藏。英文與 Shift 單按由宿主負責。介面不跨行程。
+- native/engine 為獨立 Rust 2021 crate juling_engine。公開 Engine::new(dir: std::path::PathBuf) -> Self，wants(&self, vk: u16, shift: bool, ctrl: bool) -> bool，press(&mut self, vk: u16, shift: bool, ctrl: bool) -> Option<String>，clear(&mut self)，view(&self) -> String，simplified(&self) -> bool，toggle(&mut self)，edit(&self) -> std::io::Result<()>。vk 為 Windows 虛擬鍵，press 只回傳需要寫入的完整文字，view 為多行候選和組字，空字串隱藏。英文與 Shift 單按由宿主負責。介面不跨行程。
 - 安裝器使用 Inno Setup，獨立 GUID，解除安裝保留使用者檔案。系統輸入法切換由使用者決定。
 
 ## 派工與影響
