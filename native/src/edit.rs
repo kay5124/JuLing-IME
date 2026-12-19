@@ -1,5 +1,7 @@
 use super::*;
+mod inline;
 use crate::service::{Key, State};
+pub(crate) use inline::Inline;
 use std::{
     cell::Cell,
     mem::ManuallyDrop,
@@ -154,6 +156,10 @@ unsafe fn insert(ctx: &ITfContext, ec: u32, range: &ITfRange, text: &str) -> Res
         }
     };
     inserted.Collapse(ec, TF_ANCHOR_END)?;
+    set_selection(ctx, ec, inserted)
+}
+
+unsafe fn set_selection(ctx: &ITfContext, ec: u32, inserted: ITfRange) -> Result<()> {
     let mut sel = [TF_SELECTION {
         range: ManuallyDrop::new(Some(inserted)),
         style: TF_SELECTIONSTYLE {
@@ -215,7 +221,11 @@ impl Edit {
             .engine
             .try_borrow_mut()
             .map_err(|_| E_UNEXPECTED)?;
-        let text = if key.shift_key() {
+        let switch_segment = key.shift_key() && engine.wants(16, false, false);
+        let was_english = engine.english_segment();
+        let text = if switch_segment {
+            engine.press(16, false, false)?
+        } else if key.shift_key() {
             if !engine.can_switch_language() {
                 return Ok(());
             }
@@ -227,17 +237,46 @@ impl Edit {
             engine.press(key.vk, key.shift, key.ctrl)?
         };
         let active = engine.active();
+        let changed_segment = was_english != engine.english_segment();
+        let preview = engine.preedit();
         drop(engine);
         if self.epoch != self.state.epoch.get() || !self.target.current(&self.state) {
             return Err(TF_E_DISCONNECTED.into());
         }
-        if let Some(text) = text {
+        let mut range = range;
+        let current = self.state.inline.borrow().clone();
+        if let Some(preview) = preview {
+            let inline = match current {
+                Some(existing) => Some(existing),
+                None if previous.is_none() => Inline::start(ctx, ec, &range, &self.state),
+                None => None,
+            };
+            if let Some(inline) = inline {
+                if self.epoch != self.state.epoch.get() || !self.target.current(&self.state) {
+                    inline.finish(ec, None)?;
+                    return Err(TF_E_DISCONNECTED.into());
+                }
+                self.state.inline.replace(Some(inline.clone()));
+                range = inline.update(ec, &preview)?;
+            }
+        } else if let Some(inline) = current {
+            self.state.inline.take();
+            inline.finish(ec, text.as_deref())?;
+            if active {
+                range = selection(ctx, ec)?;
+            }
+        } else if let Some(text) = text {
             self.state.origin.take();
             self.state.popup.hide();
             insert(ctx, ec, &range, &text)?;
         }
-        if key.shift_key() {
+        if self.epoch != self.state.epoch.get() || !self.target.current(&self.state) {
+            return Err(TF_E_DISCONNECTED.into());
+        }
+        if key.shift_key() && !switch_segment {
             self.state.change_language();
+        } else if changed_segment {
+            self.state.update_icon();
         }
         if active {
             let pos = caret(ctx, ec, &range);
@@ -248,11 +287,12 @@ impl Edit {
                 range: Some(range),
                 ..self.target.clone()
             }));
+            let inline = self.state.inline.borrow().is_some();
             self.state
                 .engine
                 .try_borrow_mut()
                 .map_err(|_| E_UNEXPECTED)?
-                .show(&self.state.popup, pos)?;
+                .show(&self.state.popup, pos, inline)?;
         } else {
             self.state.origin.take();
             self.state.popup.hide();
@@ -269,6 +309,12 @@ impl ITfEditSession_Impl for Edit_Impl {
         let mut key = self.key;
         loop {
             if let Err(e) = unsafe { self.run(ec, key) } {
+                if self.state.epoch.get() != self.epoch {
+                    return Ok(());
+                }
+                if let Some(inline) = self.state.inline.take() {
+                    let _ = unsafe { inline.finish(ec, None) };
+                }
                 self.state.reset();
                 if e.code() != TF_E_READONLY
                     && e.code() != TF_E_DISCONNECTED

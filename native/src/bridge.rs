@@ -3,7 +3,7 @@ mod client;
 use crate::{installed::version, popup::Popup};
 use channel::{Channel, Handle};
 pub(crate) use client::Runtime;
-use juling_engine::Engine;
+use juling_engine::{Engine, Preedit};
 use windows::{
     core::*,
     Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::*},
@@ -22,6 +22,8 @@ const FULL: u32 = 2;
 const AUTO: u32 = 4;
 const ACTIVE: u32 = 8;
 const SHIFT_OK: u32 = 16;
+const INLINE: u32 = 0x494D_4537;
+const INLINE_ENGLISH: u32 = 0x494D_4538;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -44,6 +46,43 @@ fn key(vk: u16, shift: bool, ctrl: bool) -> u32 {
 }
 
 impl Packet {
+    fn preview(&mut self, request: &Packet, engine: &Engine) -> Option<String> {
+        self.key = 0;
+        if request.op != PRESS || request.x != INLINE as i32 {
+            return None;
+        }
+        let preview = engine.preedit()?;
+        self.x = i32::try_from(preview.start).ok()?;
+        self.y = i32::try_from(preview.end).ok()?;
+        self.key = if engine.english_segment() {
+            INLINE_ENGLISH
+        } else {
+            INLINE
+        };
+        Some(preview.text)
+    }
+
+    fn decode_preview(&self, text: Option<String>) -> Result<Preedit> {
+        let text = text.ok_or(E_FAIL)?;
+        if self.op != PRESS || self.flags & ACTIVE == 0 || self.x < 0 || self.y < self.x {
+            return Err(E_FAIL.into());
+        }
+        let start = self.x as usize;
+        let end = self.y as usize;
+        let mut position = 0;
+        for ch in text.chars() {
+            let next = position + ch.len_utf16();
+            if (position + 1..next).contains(&start) || (position + 1..next).contains(&end) {
+                return Err(E_FAIL.into());
+            }
+            position = next;
+        }
+        if end > position || text.is_empty() {
+            return Err(E_FAIL.into());
+        }
+        Ok(Preedit { text, start, end })
+    }
+
     fn new() -> Self {
         Self {
             protocol: PROTOCOL,
@@ -109,18 +148,26 @@ fn serve_session(pipe: Channel, parent: Handle, build: [u32; 3]) -> Result<()> {
         let request = pipe.receive(response.seq.wrapping_add(1))?;
         response.seq = request.seq;
         response.op = request.op;
+        response.key = 0;
         let mut text = None;
         match request.op {
             PRESS if response.wants(request.key) => {
                 let k = request.key;
                 text = engine.press((k & 255) as u16, k & 256 != 0, k & 512 != 0);
+                if text.is_none() {
+                    text = response.preview(&request, &engine);
+                }
             }
             SHOW => {
                 let at = POINT {
                     x: request.x,
                     y: request.y,
                 };
-                popup.show_input(&view, Some(at), engine.width_label());
+                if request.key == INLINE {
+                    popup.show_input(&engine.inline_popup(), Some(at), engine.width_label());
+                } else {
+                    popup.show_input(&view, Some(at), engine.width_label());
+                }
             }
             CLEAR => engine.clear(),
             REFRESH => engine.refresh_mode(),

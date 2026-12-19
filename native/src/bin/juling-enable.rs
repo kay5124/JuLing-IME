@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 
+#[path = "../installed.rs"]
+mod installed;
 #[path = "../profile.rs"]
 mod profile;
 use profile::{CLASS, LANG, LEGACY_PROFILES, PROFILE};
@@ -257,6 +259,13 @@ fn main() -> ExitCode {
     let success = unsafe { run(action) }.is_ok();
     if argument == "--repair" {
         use windows::Win32::UI::WindowsAndMessaging::*;
+        if success {
+            if let Some(tray) = installed::current_tool("JuLingTray") {
+                let _ = std::process::Command::new(&tray)
+                    .current_dir(tray.parent().unwrap())
+                    .spawn();
+            }
+        }
         let (message, icon) = if success {
             (w!("已要求 Windows 切換到新版句翎。請點回輸入框，若仍是舊版，請按 Win + 空白鍵選擇灰色「注」的句翎注音。\n右鍵點工作列右下角通知區的橘色「句」可開啟選單。沒看到時請展開隱藏圖示。"), MB_ICONINFORMATION)
         } else {

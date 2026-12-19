@@ -88,6 +88,9 @@ fn run() -> Option<u8> {
     }
     let sid = instance::user_sid().ok()?;
     let base = format!("Local\\JuLing.Tray.{sid}");
+    if mode == Mode::Start && instance::running_version(&base).is_some_and(|v| v >= version) {
+        return Some(0);
+    }
     let settings = juling_engine::library::user_dir();
     Some(host(&base, &sid, version, mode, icon::shell, dir, settings))
 }

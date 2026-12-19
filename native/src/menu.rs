@@ -35,6 +35,8 @@ impl Menu {
         Ok(Status {
             simple: engine.simplified(),
             auto: engine.auto_select(),
+            mixed: engine.mixed_input(),
+            prediction: engine.prediction(),
             english: self.state.english.get(),
             width: engine.width_label(),
             version: engine.version().to_owned(),
@@ -43,6 +45,8 @@ impl Menu {
 }
 
 struct Status {
+    mixed: bool,
+    prediction: bool,
     simple: bool,
     auto: bool,
     english: bool,
@@ -65,6 +69,8 @@ impl Status {
             (1, checked(self.simple), "簡體輸出　Ctrl+Shift+G"),
             (5, 0, width.as_str()),
             (4, checked(self.auto), "自動選字"),
+            (8, checked(self.mixed), "中英混打"),
+            (9, checked(self.prediction), "即時預測　Tab"),
             (3, checked(self.english), "英文輸入　Shift"),
             (0, TF_LBMENUF_SEPARATOR, ""),
             (2, 0, "編輯話術庫…　Ctrl+Shift+;"),
@@ -254,6 +260,8 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
             5 => self.state.toggle_width(),
             6 => self.state.settings(),
             7 => self.state.check_update(),
+            8 => self.state.change(juling_engine::Engine::toggle_mixed_input),
+            9 => self.state.change(juling_engine::Engine::toggle_prediction),
             3 => {
                 self.state.reset();
                 self.state.change_language();
@@ -263,7 +271,13 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
         Ok(())
     }
     fn GetIcon(&self) -> Result<HICON> {
-        let name = if self.state.english.get() {
+        let name = if self.state.english.get()
+            || self
+                .state
+                .engine
+                .try_borrow()
+                .is_ok_and(|e| e.english_segment())
+        {
             "eng.ico"
         } else if self
             .state
@@ -282,7 +296,7 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
     }
     fn GetText(&self) -> Result<BSTR> {
         let engine = self.state.engine.try_borrow().map_err(|_| E_UNEXPECTED)?;
-        let language = if self.state.english.get() {
+        let language = if self.state.english.get() || engine.english_segment() {
             "英"
         } else if engine.simplified() {
             "簡"
@@ -342,6 +356,8 @@ mod tests {
 
     fn status(on: bool) -> Status {
         Status {
+            mixed: on,
+            prediction: !on,
             simple: on,
             auto: !on,
             english: on,
@@ -391,16 +407,16 @@ mod tests {
             assert_eq!(entries, *recorded.borrow());
 
             let ids: Vec<_> = entries.iter().map(|entry| entry.0).collect();
-            assert_eq!(ids, [1, 5, 4, 3, 0, 2, 6, 7]);
+            assert_eq!(ids, [1, 5, 4, 8, 9, 3, 0, 2, 6, 7]);
             let checked: Vec<_> = entries
                 .iter()
                 .filter(|entry| entry.1 == TF_LBMENUF_CHECKED)
                 .map(|entry| entry.0)
                 .collect();
-            assert_eq!(checked, if on { vec![1, 3] } else { vec![4] });
+            assert_eq!(checked, if on { vec![1, 8, 3] } else { vec![4, 9] });
             assert!(entries[1].2.contains(status(on).width));
-            assert_eq!(entries[4].1, TF_LBMENUF_SEPARATOR);
-            assert!(entries[6].2.ends_with("0.6.9"));
+            assert_eq!(entries[6].1, TF_LBMENUF_SEPARATOR);
+            assert!(entries[8].2.ends_with("0.6.9"));
         }
         Ok(())
     }

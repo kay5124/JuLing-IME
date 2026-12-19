@@ -50,7 +50,7 @@ impl App {
         let mut text = if self.batch() {
             format!("只匯出勾選的 {count} 則話術和分類，不含星號。")
         } else {
-            let view = self.view.borrow();
+            let view: BTreeSet<_> = self.view.borrow().iter().copied().collect();
             let hidden = export.indices.iter().filter(|i| !view.contains(i)).count();
             let more = match hidden {
                 0 => String::new(),

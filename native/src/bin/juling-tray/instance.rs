@@ -240,6 +240,10 @@ pub fn is_running(base: &str) -> bool {
     running(base).is_some()
 }
 
+pub fn running_version(base: &str) -> Option<Version> {
+    running(base).map(|record| record.version)
+}
+
 /// 版本較舊的要求一律不動執行中的程序。
 fn permitted(mode: Mode, mine: Version, running: Version) -> std::result::Result<(), Refusal> {
     match mode {

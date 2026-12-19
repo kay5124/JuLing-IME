@@ -20,6 +20,7 @@ pub struct State {
     pub english: Cell<bool>,
     pub popup: Popup,
     pub origin: RefCell<Option<Target>>,
+    pub(crate) inline: RefCell<Option<Rc<edit::Inline>>>,
     pub epoch: Cell<u64>,
     pub pending: Cell<bool>,
     pub queue: RefCell<VecDeque<Key>>,
@@ -30,14 +31,23 @@ pub struct State {
 
 impl State {
     pub fn reset(&self) {
+        let inline = self.inline.take();
         self.epoch.set(self.epoch.get().wrapping_add(1));
         self.pending.set(false);
         self.queue.borrow_mut().clear();
         self.origin.take();
+        let mut changed_segment = false;
         if let Ok(mut e) = self.engine.try_borrow_mut() {
+            changed_segment = e.english_segment();
             e.clear();
         }
+        if changed_segment {
+            self.update_icon();
+        }
         self.popup.hide();
+        if let Some(current) = inline {
+            current.cancel(self.client.get());
+        }
     }
 
     pub fn update_icon(&self) {
@@ -61,12 +71,13 @@ impl State {
         self.update_icon();
     }
 
-    fn change(&self, toggle: fn(&mut Engine)) {
+    pub(crate) fn change(&self, toggle: fn(&mut Engine)) {
         let Ok(mut engine) = self.engine.try_borrow_mut() else {
             return;
         };
         engine.change(toggle);
-        let _ = engine.show(&self.popup, None);
+        let inline = self.inline.borrow().is_some();
+        let _ = engine.show(&self.popup, None, inline);
         drop(engine);
         self.update_icon();
     }
@@ -138,6 +149,11 @@ pub struct Tip {
 }
 
 impl Tip {
+    #[cfg(test)]
+    pub(crate) fn test_state() -> Rc<State> {
+        Tip::new(CLASS).state
+    }
+
     pub fn new(class: GUID) -> Self {
         let dir = juling_engine::library::user_dir()
             .unwrap_or_else(|| std::path::PathBuf::from(r"\\.\NUL"));
@@ -150,6 +166,7 @@ impl Tip {
                 english: Cell::new(false),
                 popup: Popup::default(),
                 origin: RefCell::default(),
+                inline: RefCell::default(),
                 epoch: Cell::new(0),
                 pending: Cell::new(false),
                 queue: RefCell::default(),
@@ -322,13 +339,13 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
             self.cancel();
             return Ok(false.into());
         };
-        if self
+        let moved = self
             .state
             .origin
             .borrow()
             .as_ref()
-            .is_some_and(|old| !old.matches(ctx))
-        {
+            .is_some_and(|old| !old.matches(ctx));
+        if moved {
             self.cancel();
         }
         let wants = self.interested(ctx, k);
@@ -344,13 +361,13 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
         }
         self.shift.set(false);
         let ctx = ctx.ok()?;
-        if self
+        let moved = self
             .state
             .origin
             .borrow()
             .as_ref()
-            .is_some_and(|old| !old.matches(ctx))
-        {
+            .is_some_and(|old| !old.matches(ctx));
+        if moved {
             self.cancel();
             return Ok(true.into());
         }

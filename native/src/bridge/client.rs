@@ -12,6 +12,8 @@ struct Session {
     path: PathBuf,
     version: String,
     last: Packet,
+    preview: Option<Preedit>,
+    english_segment: bool,
 }
 
 impl Drop for Session {
@@ -34,6 +36,8 @@ impl Session {
             path: path.into(),
             version: expected.into(),
             last: Packet::new(),
+            preview: None,
+            english_segment: false,
         };
         session.wait(0, READY, 300)?;
         Ok(session)
@@ -56,8 +60,18 @@ impl Session {
         {
             return Err(E_FAIL.into());
         }
+        let text = self.pipe.take_text(&response)?;
         self.last = response;
-        self.pipe.take_text(&response)
+        if matches!(response.key, INLINE | INLINE_ENGLISH) {
+            self.english_segment = response.key == INLINE_ENGLISH;
+            self.preview = Some(response.decode_preview(text)?);
+            return Ok(None);
+        }
+        if op == PRESS || op == CLEAR {
+            self.english_segment = false;
+            self.preview = None;
+        }
+        Ok(text)
     }
 
     fn send(&mut self, op: u32, key: u32, point: POINT) -> Result<Option<String>> {
@@ -65,7 +79,7 @@ impl Session {
         packet.seq = self.last.seq.wrapping_add(1);
         packet.op = op;
         packet.key = key;
-        packet.x = point.x;
+        packet.x = if op == PRESS { INLINE as i32 } else { point.x };
         packet.y = point.y;
         self.pipe.send(&packet, &[], self.pipe.request.0)?;
         self.wait(packet.seq, op, 180)
@@ -165,6 +179,19 @@ impl Runtime {
     pub fn auto_select(&self) -> bool {
         self.flag(AUTO, Engine::auto_select)
     }
+    pub fn mixed_input(&self) -> bool {
+        self.local.mixed_input()
+    }
+    pub fn prediction(&self) -> bool {
+        self.local.prediction()
+    }
+    pub fn english_segment(&self) -> bool {
+        self.mixed_input()
+            && self.remote.as_ref().map_or_else(
+                || self.local.english_segment(),
+                |session| session.english_segment,
+            )
+    }
     pub fn can_switch_language(&self) -> bool {
         self.flag(SHIFT_OK, Engine::can_switch_language)
     }
@@ -208,7 +235,14 @@ impl Runtime {
         }
     }
 
-    pub fn show(&mut self, popup: &Popup, at: Option<POINT>) -> Result<()> {
+    pub fn preedit(&self) -> Option<Preedit> {
+        match &self.remote {
+            Some(session) => session.preview.clone(),
+            None => self.local.preedit(),
+        }
+    }
+
+    pub fn show(&mut self, popup: &Popup, at: Option<POINT>, inline: bool) -> Result<()> {
         if !self.active() {
             popup.hide();
         } else if self.remote.is_some() {
@@ -224,7 +258,9 @@ impl Runtime {
                     let _ = LogicalToPhysicalPointForPerMonitorDPI(Some(focus), &mut point);
                 }
             }
-            self.request(SHOW, 0, point)?;
+            self.request(SHOW, if inline { INLINE } else { 0 }, point)?;
+        } else if inline {
+            popup.show_input(&self.local.inline_popup(), at, self.width_label());
         } else {
             popup.show_input(&self.local.view(), at, self.width_label());
         }

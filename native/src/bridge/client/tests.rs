@@ -51,6 +51,27 @@ impl Drop for Desktop {
 }
 
 #[test]
+fn legacy_requests_do_not_receive_composition_and_offsets_are_utf16() {
+    let mut engine = Engine::new(PathBuf::new());
+    engine.press(53, false, false);
+    let mut request = Packet::new();
+    request.op = PRESS;
+    let mut response = request;
+    response.flags = ACTIVE;
+    assert_eq!(response.preview(&request, &engine), None);
+    request.x = INLINE as i32;
+    assert_eq!(response.preview(&request, &engine).as_deref(), Some("ㄓ"));
+    assert_eq!(response.key, INLINE);
+    let text = Some(String::from("😀字"));
+    assert!(response.decode_preview(text.clone()).is_err());
+    response.x = 2;
+    response.y = 3;
+    assert_eq!(response.decode_preview(text.clone()).unwrap().start, 2);
+    response.y = 4;
+    assert!(response.decode_preview(text).is_err());
+}
+
+#[test]
 fn protocol_key_mask_and_size_are_fixed_across_architectures() {
     let mut p = Packet::new();
     assert!(!p.wants(1024));
@@ -121,14 +142,39 @@ fn upgrade_without_restarting_host() {
     assert!(rt.press(53, false, false).unwrap().is_none());
     assert!(rt.active());
     let popup = Popup::default();
-    rt.show(&popup, Some(POINT { x: 20, y: 20 })).unwrap();
+    assert_eq!(rt.preedit().unwrap().text, "ㄓ");
+    rt.show(&popup, Some(POINT { x: 20, y: 20 }), true).unwrap();
+    assert!(desktop.has_candidate(first), "prediction hint");
+    rt.show(&popup, Some(POINT { x: 20, y: 20 }), false)
+        .unwrap();
     assert!(desktop.has_candidate(first));
     rt.switch(&next, "1.0.99");
     assert_eq!(first, pid(&rt));
     for v in [74, 191, 32, 69, 74, 73, 54] {
         assert_eq!(press(&mut rt, v), None);
     }
+    assert_eq!(rt.preedit().unwrap().text, "中國");
+    rt.show(&popup, Some(POINT { x: 20, y: 20 }), true).unwrap();
+    assert!(!desktop.has_candidate(first));
+    press(&mut rt, 16);
+    assert!(rt.english_segment());
+    press(&mut rt, 65);
+    assert_eq!(rt.preedit().unwrap().text, "中國a");
+    press(&mut rt, 8);
+    press(&mut rt, 16);
+    assert!(!rt.english_segment());
+    press(&mut rt, 37);
+    assert_eq!(rt.preedit().unwrap().start, 1);
+    press(&mut rt, 40);
+    let selected = rt.preedit().unwrap();
+    assert_eq!((selected.start, selected.end), (0, 1));
+    rt.show(&popup, Some(POINT { x: 20, y: 20 }), true).unwrap();
+    assert!(desktop.has_candidate(first));
+    press(&mut rt, 27);
+    rt.show(&popup, Some(POINT { x: 20, y: 20 }), true).unwrap();
+    assert!(!desktop.has_candidate(first));
     assert_eq!(press(&mut rt, 13).as_deref(), Some("中國"));
+    assert!(rt.preedit().is_none());
     assert!(!desktop.has_candidate(first));
     assert!(!rt.active());
     rt.switch(&current, "1.0.99");
@@ -167,7 +213,8 @@ fn upgrade_without_restarting_host() {
     assert!(!rt.active());
     assert_eq!(pid(&rt), second);
     press(&mut rt, 53);
-    rt.show(&popup, Some(POINT { x: 20, y: 20 })).unwrap();
+    rt.show(&popup, Some(POINT { x: 20, y: 20 }), false)
+        .unwrap();
     assert!(desktop.has_candidate(second));
     rt.clear();
     assert!(!desktop.has_candidate(second));
