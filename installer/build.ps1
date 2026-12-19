@@ -30,7 +30,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Editor resources failed' }
 Invoke-JuLingCargo rustc --locked --manifest-path native/Cargo.toml --target x86_64-pc-windows-msvc --release -p juling-editor '--' "-Clink-arg=$resource"
 $editor = [Diagnostics.FileVersionInfo]::GetVersionInfo("$root\native\target\x86_64-pc-windows-msvc\release\juling-editor.exe")
 if ($editor.ProductVersion -ne $version -or !$editor.FileDescription) { throw 'Editor version resource mismatch' }
-Invoke-JuLingCargo build --locked --manifest-path native/Cargo.toml --target x86_64-pc-windows-msvc --release --bin juling-enable
+Invoke-JuLingCargo build --locked --manifest-path native/Cargo.toml --target x86_64-pc-windows-msvc --release --bin juling-enable --bin juling-tray
 foreach ($target in 'x86_64-pc-windows-msvc', 'i686-pc-windows-msvc') {
     Invoke-JuLingCargo build --locked --manifest-path native/Cargo.toml --target $target --release --lib --example probe
     $env:JULING_TEST_DIR = Join-Path ([IO.Path]::GetTempPath()) ("juling-probe-" + [guid]::NewGuid().ToString("N"))

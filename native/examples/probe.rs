@@ -14,7 +14,8 @@ fn main() -> Result<()> {
     assert!(base.is_absolute() && !base.exists());
     std::fs::create_dir_all(&base).unwrap();
     std::env::set_var("APPDATA", &base);
-    let class = GUID::from_u128(0x42eca834_94c9_4ffe_801b_1a8cb4046c6c);
+    let class = GUID::from_u128(0x19fdaa14_4076_4630_b428_ffe91a041ac3);
+    let prior = GUID::from_u128(0x42eca834_94c9_4ffe_801b_1a8cb4046c6c);
     let legacy = GUID::from_u128(0x8bf77cca_4f46_4b48_a3af_28a42a7df711);
     let dll = std::env::current_exe()
         .unwrap()
@@ -43,7 +44,12 @@ fn main() -> Result<()> {
                 get_old(&class, &IClassFactory::IID, &mut raw),
                 CLASS_E_CLASSNOTAVAILABLE
             );
-            get_old(&legacy, &IClassFactory::IID, &mut raw).ok()?;
+            let hr = get_old(&prior, &IClassFactory::IID, &mut raw);
+            if hr == CLASS_E_CLASSNOTAVAILABLE {
+                get_old(&legacy, &IClassFactory::IID, &mut raw).ok()?;
+            } else {
+                hr.ok()?;
+            }
             previous = Some((old, IClassFactory::from_raw(raw)));
         }
         let create: GetClass =
@@ -56,9 +62,8 @@ fn main() -> Result<()> {
         tm.cast::<ITfThreadMgrEx>()?
             .ActivateEx(&mut client, TF_TMAE_NOACTIVATETIP)
             .expect("activate private TSF manager");
-        for cycle in 0..3 {
+        for (cycle, requested) in [class, prior, legacy, class].into_iter().enumerate() {
             let mut raw = std::ptr::null_mut();
-            let requested = if cycle == 1 { legacy } else { class };
             create(&requested, &IClassFactory::IID, &mut raw).ok()?;
             let factory = IClassFactory::from_raw(raw);
             let tip: ITfTextInputProcessor = factory.CreateInstance(None)?;

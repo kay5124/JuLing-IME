@@ -39,11 +39,11 @@ unsafe fn configure(install: bool) -> Result<()> {
             LANG,
             &PROFILE,
             &name,
-            &installed_path("JuLing.ico")?,
+            &installed_path("JuLingProfile.ico")?,
             0,
             HKL::default(),
             0,
-            true,
+            false, // Only juling-enable opts the desktop user in after an interactive install.
             0,
         )?;
         for cat in CATEGORIES {

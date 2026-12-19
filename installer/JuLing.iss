@@ -1,5 +1,6 @@
 ﻿#define Ver "0.6.2"
-#define ClassId "{{42ECA834-94C9-4FFE-801B-1A8CB4046C6C}"
+#define ClassId "{{19FDAA14-4076-4630-B428-FFE91A041AC3}"
+#define PreviousPath "Software\Classes\CLSID\{{42ECA834-94C9-4FFE-801B-1A8CB4046C6C}\InprocServer32"
 #define LegacyPath "Software\Classes\CLSID\{{8BF77CCA-4F46-4B48-A3AF-28A42A7DF711}\InprocServer32"
 #define ComPath "Software\Classes\CLSID\" + ClassId
 [Setup]
@@ -54,12 +55,14 @@ SetupLogging=no
 [Files]
 Source: "..\native\target\x86_64-pc-windows-msvc\release\juling-engine.exe"; DestDir: "{code:BinaryDir}"; DestName: "JuLingEngine-{#Ver}.exe"; Flags: ignoreversion uninsrestartdelete
 Source: "..\native\target\x86_64-pc-windows-msvc\release\juling-enable.exe"; DestDir: "{code:BinaryDir}"; Flags: ignoreversion uninsrestartdelete
+Source: "..\native\target\x86_64-pc-windows-msvc\release\juling-tray.exe"; DestDir: "{code:BinaryDir}"; DestName: "JuLingTray-{#Ver}.exe"; Flags: ignoreversion uninsrestartdelete
 Source: "..\native\target\x86_64-pc-windows-msvc\release\juling-editor.exe"; DestDir: "{code:BinaryDir}"; DestName: "JuLingEditor-{#Ver}.exe"; Flags: ignoreversion uninsrestartdelete
 Source: "..\native\target\x86_64-pc-windows-msvc\release\juling-update.exe"; DestDir: "{code:BinaryDir}"; DestName: "JuLingUpdate-{#Ver}.exe"; Flags: ignoreversion uninsrestartdelete
 Source: "..\vendor\McBopomofoWeb\output\pime\icons\traC.ico"; DestDir: "{code:BinaryDir}"; Flags: ignoreversion
 Source: "..\vendor\McBopomofoWeb\output\pime\icons\simC.ico"; DestDir: "{code:BinaryDir}"; Flags: ignoreversion
 Source: "..\vendor\McBopomofoWeb\output\pime\icons\eng.ico"; DestDir: "{code:BinaryDir}"; Flags: ignoreversion
 Source: "..\native\target\JuLing.ico"; DestDir: "{code:BinaryDir}"; Flags: ignoreversion
+Source: "..\native\target\JuLingProfile.ico"; DestDir: "{code:BinaryDir}"; Flags: ignoreversion
 Source: "..\vendor\McBopomofoWeb\LICENSE.txt"; DestDir: "{code:BinaryDir}"; DestName: "McBopomofo-LICENSE.txt"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{code:BinaryDir}"; DestName: "README.txt"; Flags: ignoreversion
 Source: "..\native\target\i686-pc-windows-msvc\release\juling_tip.dll"; DestDir: "{code:BinaryDir}"; DestName: "JuLing32-{#Ver}.dll"; Flags: ignoreversion uninsrestartdelete
@@ -83,16 +86,20 @@ Name: "{#MenuDir}\切換新版句翎"; Filename: "{code:BinaryDir}\juling-enable
 #ifndef FileTest
 [Registry]
 Root: HKLM64; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "JuLingIME"; ValueData: """{code:BinaryDir}\JuLingUpdate-{#Ver}.exe"""; Flags: uninsdeletevalue
+Root: HKLM64; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "JuLingTray"; ValueData: """{code:BinaryDir}\JuLingTray-{#Ver}.exe"""; Flags: uninsdeletevalue
 Root: HKLM64; Subkey: "{#ComPath}"; ValueType: string; ValueData: "JuLing IME"; Flags: uninsdeletekey
 Root: HKLM64; Subkey: "{#ComPath}\InprocServer32"; ValueType: string; ValueData: "{code:BinaryDir}\JuLing64-{#Ver}.dll"
 Root: HKLM64; Subkey: "{#ComPath}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
 Root: HKLM32; Subkey: "{#ComPath}"; ValueType: string; ValueData: "JuLing IME"; Flags: uninsdeletekey
 Root: HKLM32; Subkey: "{#ComPath}\InprocServer32"; ValueType: string; ValueData: "{code:BinaryDir}\JuLing32-{#Ver}.dll"
 Root: HKLM32; Subkey: "{#ComPath}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
+Root: HKLM64; Subkey: "{#PreviousPath}"; ValueType: string; ValueData: "{code:BinaryDir}\JuLing64-{#Ver}.dll"; Check: HasPrevious64
+Root: HKLM32; Subkey: "{#PreviousPath}"; ValueType: string; ValueData: "{code:BinaryDir}\JuLing32-{#Ver}.dll"; Check: HasPrevious32
 Root: HKLM64; Subkey: "{#LegacyPath}"; ValueType: string; ValueData: "{code:BinaryDir}\JuLing64-{#Ver}.dll"; Check: HasLegacy64
 Root: HKLM32; Subkey: "{#LegacyPath}"; ValueType: string; ValueData: "{code:BinaryDir}\JuLing32-{#Ver}.dll"; Check: HasLegacy32
 
 [UninstallRun]
+Filename: "{code:BinaryDir}\JuLingTray-{#Ver}.exe"; Parameters: "--exit"; RunOnceId: "JuLingExitTray"; Flags: runhidden waituntilterminated
 Filename: "{code:BinaryDir}\juling-enable.exe"; Parameters: "--remove"; RunOnceId: "JuLingRemoveKeyboard"; Flags: runhidden waituntilterminated
 #endif
 
@@ -119,6 +126,16 @@ begin
 end;
 
 #ifndef FileTest
+function HasPrevious64: Boolean;
+begin
+  Result := RegValueExists(HKLM64, ExpandConstant('{#PreviousPath}'), '');
+end;
+
+function HasPrevious32: Boolean;
+begin
+  Result := RegValueExists(HKLM32, ExpandConstant('{#PreviousPath}'), '');
+end;
+
 function HasLegacy64: Boolean;
 begin
   Result := RegValueExists(HKLM64, ExpandConstant('{#LegacyPath}'), '');
@@ -134,6 +151,10 @@ var
   ResultCode: Integer;
 begin
   if (CurStep <> ssPostInstall) or WizardSilent then Exit;
+  if not ExecAsOriginalUser(BinaryDir('') + '\JuLingTray-{#Ver}.exe', '--replace',
+       BinaryDir(''), SW_HIDE, ewNoWait, ResultCode) then
+    MsgBox('無法啟動句翎專用圖示。下次登入 Windows 時會再試一次。',
+      mbInformation, MB_OK);
   if not ExecAsOriginalUser(BinaryDir('') + '\juling-enable.exe', '--enable',
        BinaryDir(''), SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
     MsgBox('句翎已安裝，但 Windows 尚未確認切換。請用你平常的帳號，在開始功能表開啟「切換新版句翎」。',
@@ -175,8 +196,8 @@ StatusCreateRegistryEntries=正在寫入輸入法設定…
 StatusRegisterFiles=正在註冊輸入法…
 StatusSavingUninstall=正在儲存解除安裝資訊…
 FinishedHeadingLabel=[name] 已安裝
-FinishedLabel=點回打字的地方，右鍵點工作列的句翎圖示即可開啟選單。%n%n仍看到舊版？請從開始功能表開啟「切換新版句翎」。%n%n要管理話術或檢查更新，請開啟「句翎設定」。
-FinishedLabelNoIcons=點回打字的地方，按 Win + 空白鍵選擇「句翎注音」。
+FinishedLabel=在工作列右下角的通知區，右鍵點橘色「句」開啟句翎選單。沒看到時，請展開隱藏圖示。灰色「注」用來切換 Windows 輸入法。%n%n點回輸入框後仍看到舊版？請從開始功能表開啟「切換新版句翎」。%n%n要管理話術或檢查更新，請開啟「句翎設定」。
+FinishedLabelNoIcons=點回輸入框，按 Win + 空白鍵選擇灰色「注」的「句翎注音」。%n%n在工作列右下角的通知區，右鍵點橘色「句」開啟句翎選單。沒看到時，請展開隱藏圖示。
 ConfirmUninstall=確定移除 %1 和句翎鍵盤？個人話術和設定會保留。%n使用中的檔案會在下次重新啟動時刪除。
 UninstallAppFullTitle=解除安裝 %1
 UninstallAppTitle=解除安裝句翎注音

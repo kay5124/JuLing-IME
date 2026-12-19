@@ -2,7 +2,7 @@
 
 #[path = "../profile.rs"]
 mod profile;
-use profile::{CLASS, LANG, LEGACY_CLASS, PROFILE};
+use profile::{CLASS, LANG, LEGACY_PROFILES, PROFILE};
 use std::process::ExitCode;
 use windows::{
     core::*,
@@ -14,8 +14,8 @@ use windows::{
     },
 };
 
-fn tip() -> String {
-    format!("0x{LANG:04X}:{{{CLASS:?}}}{{{PROFILE:?}}}")
+fn tip(class: GUID, profile: GUID) -> String {
+    format!("0x{LANG:04X}:{{{class:?}}}{{{profile:?}}}")
 }
 
 // An already-elevated updater can run under another administrator's account.
@@ -56,7 +56,6 @@ unsafe fn is_default(list: &ITfInputProcessorProfiles) -> Result<bool> {
 }
 
 const ILOT_UNINSTALL: u32 = 1;
-const LEGACY_PROFILE: GUID = GUID::from_u128(0xb187a974_b757_4150_8886_2de4c85c3817);
 const SESSION: u32 =
     TF_IPPMF_FORSESSION | TF_IPPMF_ENABLEPROFILE | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE;
 type InstallTip = unsafe extern "system" fn(PCWSTR, u32) -> BOOL;
@@ -77,10 +76,6 @@ fn operation(argument: &str) -> Option<Action> {
         "--cleanup" => Some(Action::Cleanup),
         _ => None,
     }
-}
-
-fn legacy_tip() -> String {
-    format!("0x{LANG:04X}:{{{LEGACY_CLASS:?}}}{{{LEGACY_PROFILE:?}}}")
 }
 
 fn activated(hr: HRESULT) -> Result<()> {
@@ -105,9 +100,15 @@ unsafe fn switch_session(list: &ITfInputProcessorProfiles) -> Result<()> {
     ))
 }
 
-unsafe fn legacy_enabled(list: &ITfInputProcessorProfiles) -> bool {
-    list.IsEnabledLanguageProfile(&LEGACY_CLASS, LANG, &LEGACY_PROFILE)
+unsafe fn legacy_enabled(list: &ITfInputProcessorProfiles, class: GUID, profile: GUID) -> bool {
+    list.IsEnabledLanguageProfile(&class, LANG, &profile)
         .is_ok_and(|value| value.as_bool())
+}
+
+unsafe fn any_legacy_enabled(list: &ITfInputProcessorProfiles) -> bool {
+    LEGACY_PROFILES
+        .into_iter()
+        .any(|(class, profile)| legacy_enabled(list, class, profile))
 }
 
 fn removable(active: &TF_INPUTPROCESSORPROFILE, default: bool, legacy: bool) -> bool {
@@ -117,15 +118,34 @@ fn removable(active: &TF_INPUTPROCESSORPROFILE, default: bool, legacy: bool) -> 
         && (active.langid, active.clsid, active.guidProfile) == (LANG, CLASS, PROFILE)
 }
 
-unsafe fn cleanup(list: &ITfInputProcessorProfiles, install: InstallTip) -> Result<()> {
-    check_enabled(list)?;
-    let manager: ITfInputProcessorProfileMgr = list.cast()?;
-    let mut active = TF_INPUTPROCESSORPROFILE::default();
-    manager.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut active)?;
-    if removable(&active, is_default(list)?, legacy_enabled(list)) {
-        install(PCWSTR(HSTRING::from(legacy_tip()).as_ptr()), ILOT_UNINSTALL).ok()?;
+fn remove_legacy(
+    mut eligible: impl FnMut(GUID, GUID) -> Result<bool>,
+    mut remove: impl FnMut(String) -> Result<()>,
+) -> Result<()> {
+    let mut result = Ok(());
+    for (class, profile) in LEGACY_PROFILES {
+        if eligible(class, profile)? {
+            result = result.and(remove(tip(class, profile)));
+        }
     }
-    Ok(())
+    result
+}
+
+unsafe fn cleanup(list: &ITfInputProcessorProfiles, install: InstallTip) -> Result<()> {
+    let manager: ITfInputProcessorProfileMgr = list.cast()?;
+    remove_legacy(
+        |class, profile| {
+            check_enabled(list)?;
+            let mut active = TF_INPUTPROCESSORPROFILE::default();
+            manager.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut active)?;
+            Ok(removable(
+                &active,
+                is_default(list)?,
+                legacy_enabled(list, class, profile),
+            ))
+        },
+        |old| install(PCWSTR(HSTRING::from(old).as_ptr()), ILOT_UNINSTALL).ok(),
+    )
 }
 
 unsafe fn cleanup_on_login(schedule: bool) -> Result<()> {
@@ -183,13 +203,15 @@ unsafe fn configure(action: Action) -> Result<()> {
     let module = LoadLibraryExW(w!("input.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
     let address = GetProcAddress(module, s!("InstallLayoutOrTip")).ok_or(E_FAIL)?;
     let install: InstallTip = std::mem::transmute(address);
-    let current = HSTRING::from(tip());
+    let current = HSTRING::from(tip(CLASS, PROFILE));
     let id = PCWSTR(current.as_ptr());
     match action {
         Action::Remove => {
             let _ = cleanup_on_login(false);
-            let old = HSTRING::from(legacy_tip());
-            let _ = install(PCWSTR(old.as_ptr()), ILOT_UNINSTALL);
+            let _ = remove_legacy(
+                |_, _| Ok(true),
+                |old| install(PCWSTR(HSTRING::from(old).as_ptr()), ILOT_UNINSTALL).ok(),
+            );
             return install(id, ILOT_UNINSTALL).ok();
         }
         Action::Cleanup => return cleanup(&list, install),
@@ -211,7 +233,7 @@ unsafe fn configure(action: Action) -> Result<()> {
         },
         || switch_session(&list),
         || {
-            if legacy_enabled(&list) {
+            if any_legacy_enabled(&list) {
                 cleanup_on_login(true)?;
             }
             Ok(())
@@ -236,7 +258,7 @@ fn main() -> ExitCode {
     if argument == "--repair" {
         use windows::Win32::UI::WindowsAndMessaging::*;
         let (message, icon) = if success {
-            (w!("已要求 Windows 切換到新版句翎。請點回輸入框，若仍是舊版，請按 Win + 空白鍵切換一次。"), MB_ICONINFORMATION)
+            (w!("已要求 Windows 切換到新版句翎。請點回輸入框，若仍是舊版，請按 Win + 空白鍵選擇灰色「注」的句翎注音。\n右鍵點工作列右下角通知區的橘色「句」可開啟選單。沒看到時請展開隱藏圖示。"), MB_ICONINFORMATION)
         } else {
             (
                 w!("無法確認切換。請按 Win + 空白鍵選句翎，或到「句翎設定」查看診斷。"),
@@ -296,13 +318,23 @@ fn only_explicit_actions_and_session_activation() {
 #[test]
 fn migration_distinguishes_old_and_new_tip() {
     assert_eq!(
-        legacy_tip(),
-        "0x0404:{8BF77CCA-4F46-4B48-A3AF-28A42A7DF711}{B187A974-B757-4150-8886-2DE4C85C3817}"
+        tip(CLASS, PROFILE),
+        "0x0404:{19FDAA14-4076-4630-B428-FFE91A041AC3}{1A42ECF0-1830-4909-82B8-778F69008FA8}"
     );
-    assert_eq!(
-        tip(),
-        "0x0404:{42ECA834-94C9-4FFE-801B-1A8CB4046C6C}{DF580C69-45A2-4ACC-A42E-E5707D1933AF}"
+    let expected = [
+        "0x0404:{42ECA834-94C9-4FFE-801B-1A8CB4046C6C}{DF580C69-45A2-4ACC-A42E-E5707D1933AF}",
+        "0x0404:{8BF77CCA-4F46-4B48-A3AF-28A42A7DF711}{B187A974-B757-4150-8886-2DE4C85C3817}",
+    ];
+    let mut removed = Vec::new();
+    let result = remove_legacy(
+        |_, _| Ok(true),
+        |old| {
+            removed.push(old);
+            Err(E_FAIL.into())
+        },
     );
+    assert!(result.is_err());
+    assert_eq!(removed, expected);
     let mut active = TF_INPUTPROCESSORPROFILE {
         dwProfileType: TF_PROFILETYPE_INPUTPROCESSOR,
         langid: LANG,
@@ -313,12 +345,24 @@ fn migration_distinguishes_old_and_new_tip() {
     assert!(removable(&active, true, true));
     assert!(!removable(&active, false, true));
     assert!(!removable(&active, true, false));
-    active.clsid = LEGACY_CLASS;
-    assert!(!removable(&active, true, true));
-    active.clsid = CLASS;
-    active.guidProfile = LEGACY_PROFILE;
-    assert!(!removable(&active, true, true));
-    active.guidProfile = PROFILE;
+    for (i, (class, profile)) in LEGACY_PROFILES.into_iter().enumerate() {
+        removed.clear();
+        remove_legacy(
+            |c, p| Ok(removable(&active, true, (c, p) == (class, profile))),
+            |old| {
+                removed.push(old);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(removed, [expected[i]]);
+        active.clsid = class;
+        assert!(!removable(&active, true, true));
+        active.clsid = CLASS;
+        active.guidProfile = profile;
+        assert!(!removable(&active, true, true));
+        active.guidProfile = PROFILE;
+    }
     active.langid = 0x409;
     assert!(!removable(&active, true, true));
 }
@@ -336,7 +380,7 @@ fn read_active_keyboard() -> Result<()> {
         println!(
             "Active language {:04X}, legacy enabled {}",
             active.langid,
-            legacy_enabled(&list)
+            any_legacy_enabled(&list)
         );
         assert_ne!(active.langid, 0);
         drop(manager);

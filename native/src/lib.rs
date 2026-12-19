@@ -78,7 +78,11 @@ unsafe extern "system" fn DllGetClassObject(
         return E_POINTER;
     }
     *out = std::ptr::null_mut();
-    if *id != CLASS && *id != profile::LEGACY_CLASS {
+    if *id != CLASS
+        && !profile::LEGACY_PROFILES
+            .iter()
+            .any(|(class, _)| *id == *class)
+    {
         return CLASS_E_CLASSNOTAVAILABLE;
     }
     let factory: IClassFactory = Factory {
@@ -102,6 +106,14 @@ extern "system" fn DllCanUnloadNow() -> HRESULT {
 mod tests {
     use super::*;
     #[test]
+    fn installed_tools_use_the_current_com_registration() {
+        assert_eq!(
+            unsafe { installed::COM_PATH.to_string().unwrap() },
+            format!(r"SOFTWARE\Classes\CLSID\{{{CLASS:?}}}\InprocServer32")
+        );
+    }
+
+    #[test]
     fn tip_can_be_created_without_registering_windows() -> Result<()> {
         unsafe {
             let mut raw = std::ptr::null_mut();
@@ -109,12 +121,18 @@ mod tests {
                 DllGetClassObject(&PROFILE, &IClassFactory::IID, &mut raw),
                 CLASS_E_CLASSNOTAVAILABLE
             );
-            DllGetClassObject(&CLASS, &IClassFactory::IID, &mut raw).ok()?;
-            let factory = IClassFactory::from_raw(raw);
-            let tip: ITfTextInputProcessor = factory.CreateInstance(None)?;
-            let _: ITfKeyEventSink = tip.cast()?;
-            let _: ITfTextInputProcessorEx = tip.cast()?;
-            assert_eq!(DllCanUnloadNow(), S_FALSE);
+            for class in [
+                GUID::from_u128(0x19fdaa14_4076_4630_b428_ffe91a041ac3),
+                GUID::from_u128(0x42eca834_94c9_4ffe_801b_1a8cb4046c6c),
+                GUID::from_u128(0x8bf77cca_4f46_4b48_a3af_28a42a7df711),
+            ] {
+                DllGetClassObject(&class, &IClassFactory::IID, &mut raw).ok()?;
+                let factory = IClassFactory::from_raw(raw);
+                let tip: ITfTextInputProcessor = factory.CreateInstance(None)?;
+                let _: ITfKeyEventSink = tip.cast()?;
+                let _: ITfTextInputProcessorEx = tip.cast()?;
+                assert_eq!(DllCanUnloadNow(), S_FALSE);
+            }
             Ok(())
         }
     }
