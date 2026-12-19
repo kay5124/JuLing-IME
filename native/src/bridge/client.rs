@@ -185,6 +185,9 @@ impl Runtime {
     pub fn prediction(&self) -> bool {
         self.local.prediction()
     }
+    pub fn horizontal(&self) -> bool {
+        self.local.horizontal()
+    }
     pub fn english_segment(&self) -> bool {
         self.mixed_input()
             && self.remote.as_ref().map_or_else(

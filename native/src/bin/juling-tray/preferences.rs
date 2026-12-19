@@ -9,14 +9,16 @@ pub enum Preference {
     AutoSelect,
     MixedInput,
     Prediction,
+    Horizontal,
 }
 
-pub const ALL: [Preference; 5] = [
+pub const ALL: [Preference; 6] = [
     Preference::Simplified,
     Preference::FullWidth,
     Preference::AutoSelect,
     Preference::MixedInput,
     Preference::Prediction,
+    Preference::Horizontal,
 ];
 
 /// 選單開啟當下的值；讀不到時是 `None`，不能切換，以免蓋掉原檔。
@@ -37,6 +39,7 @@ impl Preference {
             Self::AutoSelect => "自動選字",
             Self::MixedInput => "中英混打",
             Self::Prediction => "即時預測",
+            Self::Horizontal => "橫排候選",
         }
     }
 
@@ -47,6 +50,7 @@ impl Preference {
             Self::AutoSelect => 'A',
             Self::MixedInput => 'M',
             Self::Prediction => 'P',
+            Self::Horizontal => 'H',
         }
     }
 
@@ -57,6 +61,7 @@ impl Preference {
             Self::AutoSelect => (engine::read_auto_select, engine::save_auto_select),
             Self::MixedInput => (engine::read_mixed_input, engine::save_mixed_input),
             Self::Prediction => (engine::read_prediction, engine::save_prediction),
+            Self::Horizontal => (engine::read_horizontal, engine::save_horizontal),
         }
     }
 
@@ -97,6 +102,7 @@ pub mod tests {
         let folder = Folder::new("alone");
         let dir = folder.0.as_path();
         let mut running = engine::Engine::new(dir.to_owned());
+        assert!(!running.horizontal());
         assert!(running.mixed_input() && running.prediction());
         for item in ALL {
             let before = read(Some(dir));
@@ -115,12 +121,20 @@ pub mod tests {
         running.refresh_mode();
         assert!(running.simplified() && running.full_width() && !running.auto_select());
         assert!(!running.mixed_input() && !running.prediction());
+        assert!(running.horizontal());
+        let mut second = engine::Engine::new(dir.to_owned());
+        assert!(second.horizontal());
+        second.toggle_horizontal();
+        running.refresh_mode();
+        assert!(!running.horizontal());
+        second.toggle_horizontal();
         for item in ALL {
             let (_, value) = read(Some(dir))[item as usize - 11];
             item.save(dir, !value.unwrap()).unwrap();
         }
         running.refresh_mode();
         assert!(!running.simplified() && !running.full_width() && running.auto_select());
+        assert!(!running.horizontal());
         assert!(running.mixed_input() && running.prediction());
     }
 
@@ -131,9 +145,12 @@ pub mod tests {
         std::fs::write(folder.0.join("width.txt"), "?").unwrap();
         std::fs::write(folder.0.join("mixed-input.txt"), "?").unwrap();
         std::fs::write(folder.0.join("prediction.txt"), "?").unwrap();
+        std::fs::write(folder.0.join("horizontal.txt"), "?").unwrap();
         let shown = read(Some(&folder.0));
         assert_eq!(shown[3], (Preference::MixedInput, None));
         assert_eq!(shown[4], (Preference::Prediction, None));
+        assert_eq!(shown[5], (Preference::Horizontal, None));
+        assert!(Preference::Horizontal.save(&folder.0, true).is_err());
         assert!(Preference::MixedInput.save(&folder.0, false).is_err());
         assert!(Preference::Prediction.save(&folder.0, false).is_err());
         assert_eq!(read(Some(&folder.0)), shown);

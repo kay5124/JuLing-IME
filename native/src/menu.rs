@@ -37,6 +37,7 @@ impl Menu {
             auto: engine.auto_select(),
             mixed: engine.mixed_input(),
             prediction: engine.prediction(),
+            horizontal: engine.horizontal(),
             english: self.state.english.get(),
             width: engine.width_label(),
             version: engine.version().to_owned(),
@@ -47,6 +48,7 @@ impl Menu {
 struct Status {
     mixed: bool,
     prediction: bool,
+    horizontal: bool,
     simple: bool,
     auto: bool,
     english: bool,
@@ -71,6 +73,7 @@ impl Status {
             (4, checked(self.auto), "自動選字"),
             (8, checked(self.mixed), "中英混打"),
             (9, checked(self.prediction), "即時預測　Tab"),
+            (10, checked(self.horizontal), "橫排候選"),
             (3, checked(self.english), "英文輸入　Shift"),
             (0, TF_LBMENUF_SEPARATOR, ""),
             (2, 0, "編輯話術庫…　Ctrl+Shift+;"),
@@ -262,6 +265,7 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
             7 => self.state.check_update(),
             8 => self.state.change(juling_engine::Engine::toggle_mixed_input),
             9 => self.state.change(juling_engine::Engine::toggle_prediction),
+            10 => self.state.change(juling_engine::Engine::toggle_horizontal),
             3 => {
                 self.state.reset();
                 self.state.change_language();
@@ -358,6 +362,7 @@ mod tests {
         Status {
             mixed: on,
             prediction: !on,
+            horizontal: on,
             simple: on,
             auto: !on,
             english: on,
@@ -407,16 +412,17 @@ mod tests {
             assert_eq!(entries, *recorded.borrow());
 
             let ids: Vec<_> = entries.iter().map(|entry| entry.0).collect();
-            assert_eq!(ids, [1, 5, 4, 8, 9, 3, 0, 2, 6, 7]);
+            assert_eq!(ids, [1, 5, 4, 8, 9, 10, 3, 0, 2, 6, 7]);
             let checked: Vec<_> = entries
                 .iter()
                 .filter(|entry| entry.1 == TF_LBMENUF_CHECKED)
                 .map(|entry| entry.0)
                 .collect();
-            assert_eq!(checked, if on { vec![1, 8, 3] } else { vec![4, 9] });
+            assert_eq!(checked, if on { vec![1, 8, 10, 3] } else { vec![4, 9] });
             assert!(entries[1].2.contains(status(on).width));
-            assert_eq!(entries[6].1, TF_LBMENUF_SEPARATOR);
-            assert!(entries[8].2.ends_with("0.6.9"));
+            assert_eq!(entries[5].2, "橫排候選");
+            assert_eq!(entries[7].1, TF_LBMENUF_SEPARATOR);
+            assert!(entries[9].2.ends_with("0.6.9"));
         }
         Ok(())
     }

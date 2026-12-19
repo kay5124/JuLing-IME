@@ -503,7 +503,14 @@ mod tests {
     #[test]
     fn menu_lists_version_switches_and_every_tool() {
         unsafe {
-            let values = [Some(true), Some(false), Some(true), Some(false), None];
+            let values = [
+                Some(true),
+                Some(false),
+                Some(true),
+                Some(false),
+                None,
+                Some(true),
+            ];
             let mut shown = preferences::read(None);
             for (slot, value) in shown.iter_mut().zip(values) {
                 slot.1 = value;
@@ -532,6 +539,7 @@ mod tests {
                     "自動選字(&A)",
                     "中英混打(&M)",
                     "即時預測(&P)　目前無法使用",
+                    "橫排候選(&H)",
                     "",
                     "開啟設定(&S)",
                     "話術庫(&L)",

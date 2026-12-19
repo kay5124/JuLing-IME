@@ -32,13 +32,28 @@ pub fn read_auto_select(dir: &Path) -> io::Result<bool> {
 }
 
 pub(crate) fn read_switch(dir: &Path, name: &str) -> io::Result<bool> {
+    read_switch_or(dir, name, true)
+}
+
+const HORIZONTAL_FILE: &str = "horizontal.txt";
+
+pub fn read_horizontal(dir: &Path) -> io::Result<bool> {
+    read_switch_or(dir, HORIZONTAL_FILE, false)
+}
+
+pub fn save_horizontal(dir: &Path, value: bool) -> io::Result<()> {
+    read_horizontal(dir)?;
+    save_switch(dir, HORIZONTAL_FILE, value)
+}
+
+fn read_switch_or(dir: &Path, name: &str, default: bool) -> io::Result<bool> {
     match fs::read_to_string(dir.join(name)) {
         Ok(value) => match value.trim() {
             "on" => Ok(true),
             "off" => Ok(false),
             _ => Err(io::Error::new(io::ErrorKind::InvalidData, "開關設定無效")),
         },
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(default),
         Err(error) => Err(error),
     }
 }

@@ -10,7 +10,8 @@ mod phrases;
 mod storage;
 
 pub use storage::{
-    read_auto_select, read_full_width, read_mode, save_auto_select, save_full_width, save_mode,
+    read_auto_select, read_full_width, read_horizontal, read_mode, save_auto_select,
+    save_full_width, save_horizontal, save_mode,
 };
 
 use std::path::{Path, PathBuf};
@@ -79,6 +80,7 @@ pub struct Engine {
     dir: PathBuf,
     simplified: bool,
     full_width: bool,
+    horizontal: bool,
     mixed_input: bool,
     prediction: bool,
     english_segment: bool,
@@ -101,6 +103,10 @@ impl Engine {
             notice = Some("無法讀取標點設定".into());
             false
         });
+        let horizontal = read_horizontal(&dir).unwrap_or_else(|_| {
+            notice = Some("無法讀取候選排列設定".into());
+            false
+        });
         let auto_select = storage::read_auto_select(&dir).unwrap_or_else(|_| {
             notice = Some("無法讀取自動選字設定".into());
             false
@@ -113,6 +119,7 @@ impl Engine {
             dir,
             simplified,
             full_width,
+            horizontal,
             mixed_input,
             prediction,
             english_segment: false,
@@ -336,6 +343,10 @@ impl Engine {
         if !self.prediction {
             self.predictions.clear();
         }
+        match read_horizontal(&self.dir) {
+            Ok(value) => self.horizontal = value,
+            Err(_) => self.notice = Some("無法讀取候選排列設定".into()),
+        }
         match read_full_width(&self.dir) {
             Ok(value) => self.full_width = value,
             Err(_) => self.notice = Some("無法讀取標點設定".into()),
@@ -347,6 +358,16 @@ impl Engine {
         match storage::read_mode(&self.dir) {
             Ok(mode) => self.simplified = mode,
             Err(_) => self.notice = Some("無法讀取句翎簡繁設定".into()),
+        }
+    }
+
+    pub fn horizontal(&self) -> bool {
+        self.horizontal
+    }
+
+    pub fn toggle_horizontal(&mut self) {
+        if self.save_switch(save_horizontal(&self.dir, !self.horizontal), "候選排列") {
+            self.horizontal = !self.horizontal;
         }
     }
 
