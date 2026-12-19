@@ -9,9 +9,6 @@ pub(crate) const PHRASE_LIMIT: u64 = 1024 * 1024;
 const STARTER: &str = concat!(
     "\u{feff}# 每行一筆，使用 UTF-8 存檔。格式為 英文代碼|標題|繁體原文\r\n",
     "# 代碼可用英文字母、底線和連字號。內容可用 \\n 換行。\r\n",
-    "hi|問候|您好，請問有什麼可以幫您的？\r\n",
-    "wait|稍候|請稍候，我幫您確認。\r\n",
-    "thanks|致謝|謝謝您的耐心等候。\r\n",
 );
 
 pub fn read_full_width(dir: &Path) -> io::Result<bool> {
@@ -167,7 +164,17 @@ fn publish_new(temp: &Path, dest: &Path) -> io::Result<()> {
     fs::hard_link(temp, dest)
 }
 
-fn backup_phrases(dir: &Path, original: &str) -> io::Result<()> {
+const GROUP_FILE: &str = "phrase-groups.txt";
+
+pub(crate) fn read_groups(dir: &Path) -> Result<String, String> {
+    match read_file(&dir.join(GROUP_FILE)) {
+        Ok(raw) => Ok(raw),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(_) => Err("無法讀取分類檔 phrase-groups.txt，原有話術仍能使用。".into()),
+    }
+}
+
+fn backup_phrases(dir: &Path, original: &str, groups: &str) -> io::Result<()> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -177,10 +184,25 @@ fn backup_phrases(dir: &Path, original: &str) -> io::Result<()> {
     if read_file(&dir.join(name))? != original {
         return Err(io::Error::other("備份內容與原檔不符"));
     }
+    if !groups.is_empty() {
+        let name = format!("phrase-groups-recovery-{stamp}.txt");
+        write_new(dir, &name, groups, false)?;
+        if read_file(&dir.join(name))? != groups {
+            return Err(io::Error::other("分類備份內容與原檔不符"));
+        }
+    }
     Ok(())
 }
 
-pub fn replace_phrases(dir: &Path, previous: &str, next: &str, backup: bool) -> Result<(), String> {
+pub fn replace_phrases(
+    dir: &Path,
+    (previous, next): (&str, &str),
+    (before, staged, after): (&str, &str, &str),
+    backup: bool,
+) -> Result<String, String> {
+    if staged.len().max(after.len()) as u64 > PHRASE_LIMIT {
+        return Err("分類檔超過 1 MB，請縮短分類名稱。".into());
+    }
     if next.len() as u64 > PHRASE_LIMIT {
         return Err("話術庫超過 1 MB，請縮短內容後再儲存。".into());
     }
@@ -196,13 +218,24 @@ pub fn replace_phrases(dir: &Path, previous: &str, next: &str, backup: bool) -> 
         .map_err(|_| "其他視窗正在儲存，請稍後再試。")?;
     let current =
         read_file(&dir.join("phrases.txt")).map_err(|_| "無法確認原檔，請重新開啟話術庫。")?;
-    if current != previous {
+    if current != previous || read_groups(dir)? != before {
         return Err("其他視窗已修改話術。請先保留編輯中的內容，再重新開啟話術庫。".into());
     }
     if backup {
-        backup_phrases(dir, previous)
+        backup_phrases(dir, previous, before)
             .map_err(|_| "無法備份，原檔未變更。請確認磁碟空間與資料夾權限。")?;
     }
-    write_new(dir, "phrases.txt", next, true)
-        .map_err(|_| "儲存失敗，原檔未變更。請確認磁碟空間與資料夾權限。".into())
+    if staged != before {
+        write_new(dir, GROUP_FILE, staged, true).map_err(|_| "分類儲存失敗，原話術未變更。")?;
+    }
+    if previous != next && write_new(dir, "phrases.txt", next, true).is_err() {
+        if staged != before && write_new(dir, GROUP_FILE, before, true).is_err() {
+            return Err("話術未變更，分類無法還原，請重新開啟確認。".into());
+        }
+        return Err("儲存失敗，原檔未變更。請確認磁碟空間與資料夾權限。".into());
+    }
+    if staged != after && write_new(dir, GROUP_FILE, after, true).is_err() {
+        return Ok(staged.into());
+    }
+    Ok(after.into())
 }

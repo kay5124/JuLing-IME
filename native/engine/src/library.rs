@@ -1,3 +1,4 @@
+pub(crate) mod groups;
 use crate::{phrases::is_code_key, storage};
 use std::{
     collections::HashSet,
@@ -109,6 +110,8 @@ pub fn user_dir() -> Option<PathBuf> {
 }
 
 pub struct Library {
+    groups: groups::Groups,
+    group_raw: String,
     dir: PathBuf,
     raw: String,
     document: Document,
@@ -126,7 +129,11 @@ impl Library {
             .map_err(|e| format!("無法開啟話術庫。{e}\n{}", path.display()))?;
         let document = parse(&raw)?;
         let backup_needed = document.first_problem.is_some();
+        let group_raw = storage::read_groups(&dir)?;
+        let groups = groups::parse(&group_raw, &document.entries)?;
         Ok(Self {
+            groups,
+            group_raw,
             dir,
             raw,
             document,
@@ -136,6 +143,49 @@ impl Library {
 
     pub fn entries(&self) -> &[Entry] {
         &self.document.entries
+    }
+
+    pub fn category(&self, index: usize) -> &str {
+        self.entries()
+            .get(index)
+            .and_then(|e| self.groups.get(&e.code))
+            .map_or("", |m| m.category.as_str())
+    }
+
+    pub fn starred(&self, index: usize) -> bool {
+        self.entries()
+            .get(index)
+            .and_then(|e| self.groups.get(&e.code))
+            .is_some_and(|m| m.starred)
+    }
+
+    pub fn categories(&self) -> Vec<String> {
+        groups::categories(&self.groups)
+    }
+
+    pub fn organize(
+        &mut self,
+        indices: &[usize],
+        category: Option<&str>,
+        starred: Option<bool>,
+    ) -> Result<(), String> {
+        if indices.is_empty() {
+            return Err("請先勾選話術。".into());
+        }
+        let mut groups = self.groups.clone();
+        for &i in indices {
+            let entry = self.entries().get(i).ok_or("請重新選擇話術。")?;
+            groups::set(&mut groups, &entry.code, category, starred)?;
+        }
+        let encoded = groups::encode(&groups);
+        self.group_raw = storage::replace_phrases(
+            &self.dir,
+            (&self.raw, &self.raw),
+            (&self.group_raw, &encoded, &encoded),
+            false,
+        )?;
+        self.groups = groups;
+        Ok(())
     }
 
     pub fn preview_import(&self, path: &Path) -> Result<ImportPlan, String> {
@@ -176,7 +226,7 @@ impl Library {
             return Ok(());
         }
         let document = parse(&plan.updated)?;
-        self.persist(plan.updated, document)
+        self.persist(plan.updated, document, self.groups.clone(), false)
     }
 
     pub fn suggest_code(&self) -> String {
@@ -198,7 +248,19 @@ impl Library {
         unreachable!()
     }
 
-    pub fn save(&mut self, index: Option<usize>, mut entry: Entry) -> Result<usize, String> {
+    pub fn save(&mut self, index: Option<usize>, entry: Entry) -> Result<usize, String> {
+        let category = index.map_or("", |i| self.category(i)).to_owned();
+        let starred = index.is_some_and(|i| self.starred(i));
+        self.save_organized(index, entry, &category, starred)
+    }
+
+    pub fn save_organized(
+        &mut self,
+        index: Option<usize>,
+        mut entry: Entry,
+        category: &str,
+        starred: bool,
+    ) -> Result<usize, String> {
         entry.title = entry.title.trim().to_owned();
         entry.text = entry.text.replace("\r\n", "\n").replace('\r', "\n");
         entry.code = entry.code.trim().to_ascii_lowercase();
@@ -253,17 +315,40 @@ impl Library {
         if document.entries.get(saved) != Some(&entry) {
             return Err("請在回覆內容直接按 Enter 換行，避免輸入反斜線接小寫 n。".into());
         }
-        self.persist(updated, document)?;
+        let mut groups = self.groups.clone();
+        groups::set(&mut groups, &entry.code, Some(category), Some(starred))?;
+        self.persist(updated, document, groups, false)?;
         Ok(saved)
     }
 
     pub fn delete(&mut self, index: usize) -> Result<(), String> {
-        let mut updated = self.raw.clone();
-        let range = self.range(index)?;
-        self.check_release(index)?;
-        updated.replace_range(range, "");
+        self.delete_many(&[index])
+    }
+
+    pub fn delete_many(&mut self, indices: &[usize]) -> Result<(), String> {
+        let selected: HashSet<_> = indices.iter().copied().collect();
+        if selected.is_empty() || selected.iter().any(|&i| i >= self.entries().len()) {
+            return Err("請重新勾選要刪除的話術。".into());
+        }
+        let mut updated = String::with_capacity(self.raw.len());
+        let mut start = 0;
+        for (i, line) in self.document.lines.iter().enumerate() {
+            if selected.contains(&i) {
+                updated.push_str(&self.raw[start..line.start]);
+                start = line.end;
+            }
+        }
+        updated.push_str(&self.raw[start..]);
         let document = parse(&updated)?;
-        self.persist(updated, document)
+        let remaining = self
+            .entries()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| (!selected.contains(&i)).then_some(e));
+        if !remaining.eq(&document.entries) {
+            return Err("有重複代碼，請先修正或一併勾選重複的話術。".into());
+        }
+        self.persist(updated, document, self.groups.clone(), true)
     }
 
     // 原代碼消失後，下一筆同名話術不能在未經確認下自動啟用。
@@ -296,8 +381,22 @@ impl Library {
             .ok_or_else(|| "請重新選擇話術。".into())
     }
 
-    fn persist(&mut self, updated: String, document: Document) -> Result<(), String> {
-        storage::replace_phrases(&self.dir, &self.raw, &updated, self.backup_needed)?;
+    fn persist(
+        &mut self,
+        updated: String,
+        document: Document,
+        mut groups: groups::Groups,
+        deleting: bool,
+    ) -> Result<(), String> {
+        let staged = groups::encode(&groups);
+        groups::retain(&mut groups, &document.entries);
+        self.group_raw = storage::replace_phrases(
+            &self.dir,
+            (&self.raw, &updated),
+            (&self.group_raw, &staged, &groups::encode(&groups)),
+            deleting || self.backup_needed,
+        )?;
+        self.groups = groups;
         self.backup_needed = false;
         self.raw = updated;
         self.document = document;

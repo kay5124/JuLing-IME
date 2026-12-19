@@ -32,6 +32,16 @@ impl DataDir {
     fn engine(&self) -> Engine {
         Engine::new(self.0.clone())
     }
+
+    fn sample() -> Self {
+        let dir = Self::new();
+        fs::write(
+            dir.0.join("phrases.txt"),
+            "hi|問候|您好\nwait|稍候|請稍候，我幫您確認。\nbye|結束|再見",
+        )
+        .unwrap();
+        dir
+    }
 }
 
 impl Drop for DataDir {
@@ -244,7 +254,7 @@ fn simplified_converts_only_committed_text_and_is_persisted() {
 
 #[test]
 fn punctuation_width_round_trip_without_committing_or_touching_phrases() {
-    let dir = DataDir::new();
+    let dir = DataDir::sample();
     let mut engine = dir.engine();
     let mut other = dir.engine();
     assert_eq!(engine.width_label(), "半形");
@@ -273,7 +283,7 @@ fn punctuation_width_round_trip_without_committing_or_touching_phrases() {
 
 #[test]
 fn shift_switch_preserves_unfinished_input_and_picker() {
-    let dir = DataDir::new();
+    let dir = DataDir::sample();
     let mut engine = dir.engine();
     assert!(engine.can_switch_language());
     type_keys(&mut engine, "5j/");
@@ -289,7 +299,7 @@ fn shift_switch_preserves_unfinished_input_and_picker() {
 
 #[test]
 fn semicolons_are_bopomofo_and_open_phrase_search() {
-    let dir = DataDir::new();
+    let dir = DataDir::sample();
     let mut engine = dir.engine();
     type_keys(&mut engine, ";");
     assert_eq!(engine.view(), "ㄤ");
@@ -375,7 +385,7 @@ fn editor_round_trip_reaches_the_live_picker_and_preserves_legacy_lines() {
 #[test]
 fn editor_rejects_invalid_or_stale_writes() {
     use juling_engine::library::Library;
-    let dir = DataDir::new();
+    let dir = DataDir::sample();
     let path = dir.0.join("phrases.txt");
     let mut editor = Library::open_at(dir.0.clone()).unwrap();
     let mut other = Library::open_at(dir.0.clone()).unwrap();
@@ -539,10 +549,88 @@ fn mixed_library_repairs_one_row_at_a_time_and_backs_up_original() {
     type_keys(&mut engine, ";;qa");
     assert_eq!(key(&mut engine, ENTER).as_deref(), Some("第二筆\n新行"));
     editor.delete(2).unwrap();
-    assert_eq!(backups(), [original]);
+    let snapshots = backups();
+    assert_eq!(snapshots.len(), 2);
+    assert!(snapshots.contains(&original.to_owned()));
+    assert!(snapshots.contains(&original.replace(" HI ", "qa")));
     assert!(Library::open_at(dir.0.clone()).unwrap().entries()[2]
         .code
         .is_empty());
+}
+
+#[test]
+fn no_starters_and_marks_follow_edits_but_not_reused_codes() {
+    use juling_engine::library::Library;
+    let blank = DataDir::new();
+    assert!(Library::open_at(blank.0.clone())
+        .unwrap()
+        .entries()
+        .is_empty());
+    let dir = DataDir::sample();
+    let open = || Library::open_at(dir.0.clone()).unwrap();
+    let mut editor = open();
+    let mut stale = open();
+    assert!(editor.categories().is_empty());
+    assert!(editor.organize(&[0, 1], Some("全部"), None).is_err());
+    editor
+        .organize(&[0, 1], Some(" 入金 "), Some(true))
+        .unwrap();
+    assert!(stale.delete_many(&[0, 2]).is_err());
+    assert!(stale.organize(&[0], None, Some(true)).is_err());
+    let old = editor.entries()[0].clone();
+    let mut renamed = old.clone();
+    renamed.code = "hello".into();
+    editor.save(Some(0), renamed).unwrap();
+    editor.save(None, old).unwrap();
+    let mut editor = open();
+    assert_eq!(editor.categories(), ["入金"]);
+    assert!(editor.starred(0) && editor.starred(1) && !editor.starred(3));
+    assert_eq!(editor.category(0), "入金");
+    assert_eq!(editor.category(3), "");
+    let before = fs::read(dir.0.join("phrases.txt")).unwrap();
+    assert!(editor.delete_many(&[0, 4]).is_err());
+    assert!(editor.delete_many(&[]).is_err());
+    editor.delete_many(&[1, 0, 0]).unwrap();
+    assert_eq!(open().entries().len(), 2);
+    assert_eq!(open().entries()[0].code, "bye");
+    assert!(open().categories().is_empty());
+    let backup = fs::read_dir(&dir.0)
+        .unwrap()
+        .flatten()
+        .find(|f| {
+            f.file_name()
+                .to_string_lossy()
+                .starts_with("phrases-recovery-")
+        })
+        .unwrap();
+    assert_eq!(fs::read(backup.path()).unwrap(), before);
+    let name = backup
+        .file_name()
+        .to_string_lossy()
+        .replace("phrases-", "phrase-groups-");
+    assert!(fs::read_to_string(dir.0.join(name))
+        .unwrap()
+        .contains("入金"));
+}
+
+#[test]
+fn deleting_duplicate_codes_together_and_handling_corrupt_groups() {
+    use juling_engine::library::Library;
+    let dir = DataDir::new();
+    let file = dir.0.join("phrases.txt");
+    fs::write(&file, "# a\nhi|一|一\nHI|二|二\nbye|三|三").unwrap();
+    let mut editor = Library::open_at(dir.0.clone()).unwrap();
+    assert!(editor.delete_many(&[0]).is_err());
+    editor.delete_many(&[0, 1]).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "# a\nbye|三|三");
+    let metadata = dir.0.join("phrase-groups.txt");
+    fs::write(&metadata, "壞檔").unwrap();
+    assert!(editor.delete_many(&[0]).is_err());
+    assert!(Library::open_at(dir.0.clone()).is_err());
+    let mut engine = dir.engine();
+    type_keys(&mut engine, ";;bye");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("三"));
+    assert_eq!(fs::read_to_string(metadata).unwrap(), "壞檔");
 }
 
 #[test]
