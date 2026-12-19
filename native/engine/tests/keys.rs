@@ -634,6 +634,59 @@ fn editor_rejects_invalid_or_stale_writes() {
 }
 
 #[test]
+fn export_selected_or_all_round_trips_only_shared_categories() {
+    use juling_engine::library::Library;
+    let dir = DataDir::new();
+    let receiver = DataDir::new();
+    let path = dir.0.join("分享.txt");
+    fs::write(
+        dir.0.join("phrases.txt"),
+        "# 個人註解\nhi|問候|您好\nbad row\nbye|再見|下次\\n見|保留\nHI|重複|不要分享",
+    )
+    .unwrap();
+    let mut lib = Library::open_at(dir.0.clone()).unwrap();
+    lib.organize(&[0, 2], Some("客服|夜班"), Some(true))
+        .unwrap();
+    assert!(lib.export(&path, &[1, 3]).is_err());
+    assert!(lib.export(&path, &[0, 99]).is_err());
+    assert!(!path.exists());
+    assert_eq!(lib.export(&path, &[2, 2, 1]).unwrap(), 1);
+    assert!(lib.export(&path, &[]).is_err());
+    let content = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        content,
+        "\u{feff}# JuLing-category\tbye\t客服|夜班\r\nbye|再見|下次\\n見|保留\r\n"
+    );
+    let all = dir.0.join("全部.txt");
+    assert_eq!(lib.export(&all, &[]).unwrap(), 2);
+    fs::write(receiver.0.join("phrases.txt"), "hi|自訂|原文").unwrap();
+    let mut other = Library::open_at(receiver.0.clone()).unwrap();
+    other.organize(&[0], Some("個人"), Some(true)).unwrap();
+    let stale = other.preview_import(&path).unwrap();
+    other.organize(&[0], Some("自己"), None).unwrap();
+    assert!(other.apply_import(stale).is_err());
+    let plan = other.preview_import(&all).unwrap();
+    assert_eq!((plan.added, plan.skipped), (1, 1));
+    other.apply_import(plan).unwrap();
+    let other = Library::open_at(receiver.0.clone()).unwrap();
+    assert_eq!(other.entries()[0].text, "原文");
+    assert_eq!(other.category(0), "自己");
+    assert!(other.starred(0));
+    assert_eq!(other.entries()[1], lib.entries()[2]);
+    assert_eq!(other.category(1), "客服|夜班");
+    assert!(!other.starred(1));
+    assert!(lib.starred(2));
+    for invalid in ["全部", "客服\t1", "客服\n# JuLing-category\tbye\t重複"] {
+        fs::write(
+            &all,
+            format!("# JuLing-category\tBYE\t{invalid}\nbye|標題|內容"),
+        )
+        .unwrap();
+        assert!(other.preview_import(&all).is_err());
+    }
+}
+
+#[test]
 fn import_previews_a_snapshot_and_never_replaces_existing_replies() {
     use juling_engine::library::Library;
     let dir = DataDir::new();

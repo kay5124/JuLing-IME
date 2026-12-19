@@ -103,6 +103,26 @@ fn phrase_path(dir: &Path) -> io::Result<PathBuf> {
 }
 
 fn write_new(dir: &Path, name: &str, text: &str, replace: bool) -> io::Result<()> {
+    match write_atomic(dir, name, text, replace) {
+        Err(error) if !replace && error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        result => result,
+    }
+}
+
+pub(crate) fn export_file(path: &Path, text: &str) -> Result<(), String> {
+    let invalid = "請另選一個新的 .txt 檔案。";
+    let dir = path.parent().filter(|p| p.is_dir()).ok_or(invalid)?;
+    let name = path.file_name().and_then(|s| s.to_str()).ok_or(invalid)?;
+    if !path.is_absolute() || name.contains(':') || !name.to_ascii_lowercase().ends_with(".txt") {
+        return Err(invalid.into());
+    }
+    write_atomic(dir, name, text, false).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => "已經有同名檔案，請換一個檔名再匯出。".into(),
+        _ => "匯出失敗，請確認儲存位置和磁碟空間。".into(),
+    })
+}
+
+fn write_atomic(dir: &Path, name: &str, text: &str, replace: bool) -> io::Result<()> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     fs::create_dir_all(dir)?;
     let (mut file, temp) = loop {
@@ -123,10 +143,7 @@ fn write_new(dir: &Path, name: &str, text: &str, replace: bool) -> io::Result<()
         if replace {
             fs::rename(&temp, &dest)
         } else {
-            match publish_new(&temp, &dest) {
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-                result => result,
-            }
+            publish_new(&temp, &dest)
         }
     });
     if !replace || result.is_err() {

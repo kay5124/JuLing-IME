@@ -24,7 +24,32 @@ pub struct ImportPlan {
     pub added: usize,
     pub skipped: usize,
     original: String,
+    original_groups: String,
+    groups: groups::Groups,
     updated: String,
+}
+
+const CATEGORY: &str = "# JuLing-category\t";
+
+fn shared_categories(input: &str) -> Result<groups::Groups, String> {
+    let mut result = groups::Groups::new();
+    for line in input.trim_start_matches('\u{feff}').lines() {
+        if let Some(meta) = line.strip_prefix(CATEGORY) {
+            let invalid = "匯入檔的分類資料有誤，請重新匯出。";
+            let (code, name) = meta.split_once('\t').ok_or(invalid)?;
+            let code = code.to_ascii_lowercase();
+            if code.is_empty()
+                || !code.bytes().all(is_code_key)
+                || name.is_empty()
+                || name.trim() != name
+                || result.contains_key(&code)
+            {
+                return Err(invalid.into());
+            }
+            groups::set(&mut result, &code, Some(name), Some(false))?;
+        }
+    }
+    Ok(result)
 }
 
 fn parse(raw: &str) -> Result<Document, String> {
@@ -189,6 +214,39 @@ impl Library {
         Ok(())
     }
 
+    /// 空索引表示使用者已確認要分享全部。只輸出已儲存且有效的話術。
+    pub fn export(&self, path: &Path, indices: &[usize]) -> Result<usize, String> {
+        let selected: HashSet<_> = indices.iter().copied().collect();
+        if selected.iter().any(|&i| i >= self.entries().len()) {
+            return Err("請重新勾選要匯出的話術。".into());
+        }
+        let mut output = String::from("\u{feff}");
+        let mut count = 0;
+        for (i, entry) in self.entries().iter().enumerate() {
+            if entry.code.is_empty() || (!selected.is_empty() && !selected.contains(&i)) {
+                continue;
+            }
+            let category = self.category(i);
+            if !category.is_empty() {
+                append_line(
+                    &mut output,
+                    &format!("{CATEGORY}{}\t{category}", entry.code),
+                );
+            }
+            let line = &self.raw[self.document.lines[i].clone()];
+            append_line(&mut output, line.trim_end_matches(['\r', '\n']));
+            count += 1;
+        }
+        if count == 0 {
+            return Err("沒有可匯出的話術。請先儲存或修正話術。".into());
+        }
+        if output.len() as u64 > storage::PHRASE_LIMIT {
+            return Err("分享檔超過 1 MB，請分批勾選匯出。".into());
+        }
+        storage::export_file(path, &output)?;
+        Ok(count)
+    }
+
     pub fn preview_import(&self, path: &Path) -> Result<ImportPlan, String> {
         let input = storage::read_file(path).map_err(|e| format!("無法匯入話術。{e}"))?;
         let source = parse_lines(&input, true)?;
@@ -199,35 +257,45 @@ impl Library {
         let mut texts: HashSet<_> = self.entries().iter().map(|e| e.text.as_str()).collect();
         let mut updated = self.raw.clone();
         let mut added = 0;
+        let shared = shared_categories(&input)?;
+        let mut groups = self.groups.clone();
         for (entry, range) in source.entries.iter().zip(source.lines) {
             if codes.contains(entry.code.as_str()) || texts.contains(entry.text.as_str()) {
                 continue;
             }
             codes.insert(&entry.code);
             texts.insert(&entry.text);
+            if let Some(mark) = shared.get(&entry.code) {
+                groups.insert(entry.code.clone(), mark.clone());
+            }
             append_line(&mut updated, input[range].trim_end_matches(['\r', '\n']));
             added += 1;
         }
         if updated.len() as u64 > storage::PHRASE_LIMIT {
             return Err("匯入後話術庫會超過 1 MB，請選擇較小的檔案。".into());
         }
+        if groups::encode(&groups).len() as u64 > storage::PHRASE_LIMIT {
+            return Err("匯入後分類檔會超過 1 MB，請減少分類。".into());
+        }
         Ok(ImportPlan {
             added,
             skipped: source.entries.len() - added,
             original: self.raw.clone(),
+            original_groups: self.group_raw.clone(),
+            groups,
             updated,
         })
     }
 
     pub fn apply_import(&mut self, plan: ImportPlan) -> Result<(), String> {
-        if plan.original != self.raw {
+        if plan.original != self.raw || plan.original_groups != self.group_raw {
             return Err("話術庫已變更，請重新選擇匯入檔案。".into());
         }
         if plan.updated == self.raw {
             return Ok(());
         }
         let document = parse(&plan.updated)?;
-        self.persist(plan.updated, document, self.groups.clone(), false)
+        self.persist(plan.updated, document, plan.groups, false)
     }
 
     pub fn suggest_code(&self) -> String {

@@ -66,7 +66,9 @@ pub fn predict(prefix: &str, pending: &str) -> Vec<(&'static str, Vec<[u8; 2]>)>
             if !matches.iter().any(|(w, _)| *w == word) {
                 let keys = sound
                     .as_bytes()
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|pair| [pair[0], pair[1]])
                     .collect();
                 matches.push((word, keys));

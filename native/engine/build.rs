@@ -53,7 +53,9 @@ fn prediction_index(data: &BTreeMap<String, String>) -> BTreeMap<String, String>
         }
         let sounds: Vec<_> = key
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|part| decode(std::str::from_utf8(part).unwrap()).unwrap())
             .collect();
         let mut tokens = values.split_ascii_whitespace();
