@@ -65,7 +65,16 @@ fn protocol_key_mask_and_size_are_fixed_across_architectures() {
 fn upgrade_without_restarting_host() {
     let desktop = Desktop::new();
     let root = PathBuf::from(std::env::var_os("JULING_SANDBOX").unwrap());
-    assert!(root.is_absolute() && root.starts_with(std::env::temp_dir()));
+    assert!(root.is_absolute());
+    assert_eq!(
+        root.parent().unwrap().canonicalize().unwrap(),
+        std::env::temp_dir().canonicalize().unwrap()
+    );
+    assert!(root
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("juling-upgrade-"));
     assert_eq!(
         Some(root.clone().into_os_string()),
         std::env::var_os("APPDATA")
