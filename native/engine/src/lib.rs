@@ -24,6 +24,7 @@ enum Action {
     Toggle,
     Width,
     OpenPicker,
+    Escape,
     Clear,
     Backspace,
     Commit,
@@ -37,6 +38,15 @@ enum Action {
     Component(usize, u16),
     Tone(u16),
     Punctuation(&'static str),
+}
+
+/// Composition text and its half-open selection in UTF-16 code units.
+/// A collapsed selection denotes the insertion caret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preedit {
+    pub text: String,
+    pub start: usize,
+    pub end: usize,
 }
 
 pub struct Engine {
@@ -95,6 +105,11 @@ impl Engine {
                 match Picker::open(&self.dir, self.simplified) {
                     Ok(picker) => self.phrases = Some(picker),
                     Err(message) => self.notice = Some(message),
+                }
+            }
+            Action::Escape => {
+                if self.candidates.take().is_none() {
+                    self.composition.pending.clear();
                 }
             }
             Action::Clear => self.clear(),
@@ -177,6 +192,32 @@ impl Engine {
         }
         self.append_notice(&mut view);
         view
+    }
+
+    pub fn preedit(&self) -> Option<Preedit> {
+        if self.composition.is_empty() {
+            return None;
+        }
+        let choice = self
+            .candidates
+            .as_ref()
+            .and_then(|choices| choices.words.get(choices.cursor));
+        Some(self.composition.preedit(choice))
+    }
+
+    pub fn inline_popup(&self) -> String {
+        if self.composition.is_empty() {
+            return self.view();
+        }
+        let mut popup = String::new();
+        if let Some(choices) = &self.candidates {
+            candidates::append_page(&mut popup, &choices.words, choices.cursor, |word| word.text);
+            if !popup.is_empty() {
+                popup.remove(0);
+            }
+        }
+        self.append_notice(&mut popup);
+        popup
     }
 
     pub fn simplified(&self) -> bool {
@@ -297,6 +338,9 @@ impl Engine {
                 .map(Action::Punctuation);
         }
         if vk == ESC {
+            if self.candidates.is_some() || !self.composition.pending.is_empty() {
+                return Some(Action::Escape);
+            }
             return (active || self.phrases.is_some() || self.notice.is_some())
                 .then_some(Action::Clear);
         }
