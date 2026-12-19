@@ -4,15 +4,18 @@
 //! 借用必須在呼叫任何會送訊息的 Win32 函式之前結束。
 
 mod layout;
+mod organize;
 mod paint;
 #[cfg(test)]
 mod tests;
 
 use crate::library::{Entry, ImportPlan, Library};
 use layout::Layout;
+use organize::{category_name, Filter, Tag};
 use paint::{dp, inset, measure, rgb, Canvas, Palette, Theme};
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeSet,
     ffi::{c_void, OsString},
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
@@ -61,13 +64,53 @@ const ASK_A: i32 = 120;
 const COPY: i32 = 121;
 const DELETE: i32 = 122;
 const IMPORT: i32 = 123;
+const FILTER_LABEL: i32 = 124;
+const FILTER: i32 = 125;
+const SHOW_ALL: i32 = 126;
+const CHECK_ALL: i32 = 127;
+const CATEGORY_LABEL: i32 = 128;
+const CATEGORY: i32 = 129;
+const STAR: i32 = 130;
+const UNTICK: i32 = 131;
+const BATCH_HINT: i32 = 132;
+const MOVE_LABEL: i32 = 133;
+const MOVE: i32 = 134;
+const MOVE_GO: i32 = 135;
+const MOVE_HINT: i32 = 136;
+const STAR_ON: i32 = 137;
+const STAR_OFF: i32 = 138;
+const DELETE_MANY: i32 = 139;
 const FIRST: i32 = SEARCH_LABEL;
-const LAST: i32 = IMPORT;
+const LAST: i32 = DELETE_MANY;
 
 const EDITS: [i32; 4] = [SEARCH, TITLE, BODY, CODE];
-const BUTTONS: [i32; 10] = [
-    CLEAR, ADD, IMPORT, RESET, SAVE, ASK_C, ASK_B, ASK_A, COPY, DELETE,
+/// 下拉選單；`COMBO_EDITS` 除了挑選也能直接輸入。
+const COMBOS: [i32; 3] = [FILTER, CATEGORY, MOVE];
+const COMBO_EDITS: [i32; 2] = [CATEGORY, MOVE];
+const BUTTONS: [i32; 18] = [
+    CLEAR,
+    ADD,
+    IMPORT,
+    RESET,
+    SAVE,
+    ASK_C,
+    ASK_B,
+    ASK_A,
+    COPY,
+    DELETE,
+    SHOW_ALL,
+    CHECK_ALL,
+    STAR,
+    UNTICK,
+    MOVE_GO,
+    STAR_ON,
+    STAR_OFF,
+    DELETE_MANY,
 ];
+
+/// 清單列左側這個寬度內都算點到勾選框。
+const CHECK_ZONE: i32 = 44;
+const NEW_CATEGORY: u32 = WM_APP + 1;
 
 type Outcome<T> = std::result::Result<T, String>;
 
@@ -75,8 +118,26 @@ type Outcome<T> = std::result::Result<T, String>;
 trait Store {
     fn entries(&self) -> &[Entry];
     fn suggest_code(&self) -> String;
-    fn save(&mut self, index: Option<usize>, entry: Entry) -> Outcome<usize>;
+    /// 空字串是未分類。
+    fn category(&self, index: usize) -> &str;
+    fn starred(&self, index: usize) -> bool;
+    fn categories(&self) -> Vec<String>;
+    fn save(
+        &mut self,
+        index: Option<usize>,
+        entry: Entry,
+        category: &str,
+        starred: bool,
+    ) -> Outcome<usize>;
+    /// `None` 表示維持原值。
+    fn organize(
+        &mut self,
+        indices: &[usize],
+        category: Option<&str>,
+        starred: Option<bool>,
+    ) -> Outcome<()>;
     fn delete(&mut self, index: usize) -> Outcome<()>;
+    fn delete_many(&mut self, indices: &[usize]) -> Outcome<()>;
     /// 只計算新增與略過的筆數，確認後才由 `apply_import` 寫入。
     fn preview_import(&mut self, path: &Path) -> Outcome<(usize, usize)>;
     fn apply_import(&mut self) -> Outcome<()>;
@@ -94,11 +155,37 @@ impl Store for Disk {
     fn suggest_code(&self) -> String {
         self.library.suggest_code()
     }
-    fn save(&mut self, index: Option<usize>, entry: Entry) -> Outcome<usize> {
-        self.library.save(index, entry)
+    fn category(&self, index: usize) -> &str {
+        self.library.category(index)
+    }
+    fn starred(&self, index: usize) -> bool {
+        self.library.starred(index)
+    }
+    fn categories(&self) -> Vec<String> {
+        self.library.categories()
+    }
+    fn save(
+        &mut self,
+        index: Option<usize>,
+        entry: Entry,
+        category: &str,
+        starred: bool,
+    ) -> Outcome<usize> {
+        self.library.save_organized(index, entry, category, starred)
+    }
+    fn organize(
+        &mut self,
+        indices: &[usize],
+        category: Option<&str>,
+        starred: Option<bool>,
+    ) -> Outcome<()> {
+        self.library.organize(indices, category, starred)
     }
     fn delete(&mut self, index: usize) -> Outcome<()> {
         self.library.delete(index)
+    }
+    fn delete_many(&mut self, indices: &[usize]) -> Outcome<()> {
+        self.library.delete_many(indices)
     }
     fn preview_import(&mut self, path: &Path) -> Outcome<(usize, usize)> {
         self.import = None;
@@ -126,6 +213,8 @@ enum After {
     Import,
     Copy,
     Reset,
+    Tick(usize),
+    TickAll,
     Close,
 }
 
@@ -138,6 +227,7 @@ enum Bar {
     Ask(After),
     Import { added: usize, skipped: usize },
     Delete,
+    DeleteMany,
     Failed(String),
     Broken(String),
 }
@@ -151,14 +241,17 @@ impl Bar {
             Self::Ask(_) => &["儲存", "不儲存", "繼續編輯"],
             Self::Notice(_) => &["知道了"],
             Self::Import { .. } => &["全部加入", "取消"],
-            Self::Delete => &["刪除", "取消"],
+            Self::Delete | Self::DeleteMany => &["刪除", "取消"],
             Self::Failed(_) => &["知道了", "重新讀取"],
             Self::Broken(_) => &["再試一次", "關閉"],
         }
     }
 
     fn destructive(&self) -> bool {
-        matches!(self, Self::Delete | Self::Ask(After::Reset))
+        matches!(
+            self,
+            Self::Delete | Self::DeleteMany | Self::Ask(After::Reset)
+        )
     }
 }
 
@@ -171,10 +264,21 @@ struct App {
     theme: RefCell<Rc<Theme>>,
     /// 搜尋後看得到的話術，內容是未篩選清單的索引。
     view: RefCell<Vec<usize>>,
+    /// 目前清單是用哪個搜尋字與篩選算出來的。
+    viewed: RefCell<(String, Filter)>,
+    filter: RefCell<Filter>,
+    filters: RefCell<Vec<Filter>>,
+    /// 勾選的話術；一定都在 `view` 裡，有勾選時右邊改成整理畫面。
+    ticks: RefCell<BTreeSet<usize>>,
+    /// 按下滑鼠時已處理成勾選，放開時不再交給清單。
+    ticking: Cell<bool>,
     /// `None` 表示正在寫一筆新的。
     current: Cell<Option<usize>>,
     last: Cell<usize>,
     baseline: RefCell<Entry>,
+    baseline_tag: RefCell<Tag>,
+    /// 表單上的星號，儲存後才寫入。
+    starred: Cell<bool>,
     bar: RefCell<Bar>,
     missing: Cell<(bool, bool)>,
     loading: Cell<bool>,
@@ -196,9 +300,16 @@ impl App {
             store: RefCell::new(None),
             theme: RefCell::new(Rc::new(Theme::new(Palette::system(), 96))),
             view: RefCell::default(),
+            viewed: RefCell::default(),
+            filter: RefCell::default(),
+            filters: RefCell::default(),
+            ticks: RefCell::default(),
+            ticking: Cell::new(false),
             current: Cell::new(None),
             last: Cell::new(0),
             baseline: RefCell::default(),
+            baseline_tag: RefCell::default(),
+            starred: Cell::new(false),
             bar: RefCell::new(Bar::Idle),
             missing: Cell::new((false, false)),
             loading: Cell::new(false),
@@ -256,6 +367,12 @@ impl App {
         let line = ES_AUTOHSCROLL as u32 | WS_TABSTOP.0;
         let text = (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32;
         let list = LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT;
+        let combo = (CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32
+            | WS_VSCROLL.0
+            | WS_TABSTOP.0
+            | WS_CLIPCHILDREN.0;
+        let pick = CBS_DROPDOWNLIST as u32 | combo;
+        let type_or_pick = (CBS_DROPDOWN | CBS_AUTOHSCROLL) as u32 | combo;
         const NO_PREFIX: u32 = 0x80;
         let controls = [
             (SEARCH_LABEL, w!("STATIC"), "搜尋話術", NO_PREFIX),
@@ -263,6 +380,10 @@ impl App {
             (CLEAR, w!("BUTTON"), "清除搜尋", button),
             (ADD, w!("BUTTON"), "新增話術", button),
             (IMPORT, w!("BUTTON"), "匯入", button),
+            (FILTER_LABEL, w!("STATIC"), "只看這一類", NO_PREFIX),
+            (FILTER, w!("COMBOBOX"), "", pick),
+            (CHECK_ALL, w!("BUTTON"), "", button),
+            (SHOW_ALL, w!("BUTTON"), "顯示全部話術", button),
             (
                 LIST,
                 w!("LISTBOX"),
@@ -276,9 +397,21 @@ impl App {
             (BODY_LABEL, w!("STATIC"), "回覆內容", NO_PREFIX),
             (BODY, w!("EDIT"), "", text | WS_VSCROLL.0 | WS_TABSTOP.0),
             (BODY_ERROR, w!("STATIC"), "", NO_PREFIX),
+            (CATEGORY_LABEL, w!("STATIC"), "分類", NO_PREFIX),
+            (CATEGORY, w!("COMBOBOX"), "", type_or_pick),
+            (STAR, w!("BUTTON"), "", button),
             (CODE_LABEL, w!("STATIC"), "快捷代碼", NO_PREFIX),
             (CODE, w!("EDIT"), "", line),
             (CODE_HINT, w!("STATIC"), "", NO_PREFIX),
+            (BATCH_HINT, w!("STATIC"), layout::BATCH_NOTE, NO_PREFIX),
+            (MOVE_LABEL, w!("STATIC"), "移到分類", NO_PREFIX),
+            (MOVE, w!("COMBOBOX"), "", type_or_pick),
+            (MOVE_GO, w!("BUTTON"), "移動", button),
+            (MOVE_HINT, w!("STATIC"), layout::MOVE_NOTE, NO_PREFIX),
+            (STAR_ON, w!("BUTTON"), "加上星號", button),
+            (STAR_OFF, w!("BUTTON"), "取消星號", button),
+            (DELETE_MANY, w!("BUTTON"), "", button),
+            (UNTICK, w!("BUTTON"), "取消勾選", button),
             (STATUS, w!("STATIC"), "", NO_PREFIX),
             (RESET, w!("BUTTON"), "", button),
             (SAVE, w!("BUTTON"), "儲存", button),
@@ -312,6 +445,9 @@ impl App {
                     let old = replace_long(hwnd, GWLP_WNDPROC, cue_proc as *const () as isize);
                     EDIT_PROC.store(old, Ordering::Relaxed);
                 }
+                if COMBOS.contains(&id) {
+                    organize::adopt_combo(hwnd);
+                }
             }
         }
         self.loading.set(false);
@@ -319,6 +455,7 @@ impl App {
     }
 
     fn start(&self) {
+        self.ticks.borrow_mut().clear();
         match (self.opener)() {
             Ok(store) => {
                 let first = store
@@ -326,7 +463,7 @@ impl App {
                     .iter()
                     .position(|entry| entry.code.is_empty());
                 *self.store.borrow_mut() = Some(store);
-                self.filter();
+                self.update_list();
                 if self.count() == 0 {
                     self.draft(None);
                 } else {
@@ -374,14 +511,25 @@ impl App {
     }
 
     fn dirty(&self) -> bool {
-        self.store.borrow().is_some() && self.values() != *self.baseline.borrow()
+        self.store.borrow().is_some()
+            && (self.values() != *self.baseline.borrow()
+                || self.tag() != *self.baseline_tag.borrow())
     }
 
-    fn fill(&self, entry: &Entry) {
+    /// 以畫面上現在的內容當作「沒有修改」。
+    fn settle(&self) {
+        let (entry, tag) = (self.values(), self.tag());
+        *self.baseline.borrow_mut() = entry;
+        *self.baseline_tag.borrow_mut() = tag;
+    }
+
+    fn fill(&self, entry: &Entry, (category, starred): &Tag) {
         self.loading.set(true);
         self.set_text(TITLE, &entry.title);
         self.set_text(BODY, &lines_to_crlf(&entry.text));
         self.set_text(CODE, &entry.code);
+        self.set_text(CATEGORY, category_name(category));
+        self.starred.set(*starred);
         self.loading.set(false);
     }
 
@@ -396,9 +544,8 @@ impl App {
         }
         self.current.set(Some(index));
         self.last.set(index);
-        self.fill(&entry);
-        let shown = self.values();
-        *self.baseline.borrow_mut() = shown;
+        self.fill(&entry, &self.stored_tag(index));
+        self.settle();
         self.shown();
     }
 
@@ -409,14 +556,19 @@ impl App {
             None => return,
         };
         let copied = from.is_some();
+        let tag = match self.current.get().filter(|_| copied) {
+            Some(index) => (self.stored_tag(index).0, false),
+            None => self.filter_tag(),
+        };
         let mut entry = from.unwrap_or_default();
         entry.code = code.clone();
         self.current.set(None);
-        self.fill(&entry);
+        self.fill(&entry, &tag);
         *self.baseline.borrow_mut() = Entry {
             code,
             ..Entry::default()
         };
+        *self.baseline_tag.borrow_mut() = tag;
         self.shown();
         self.set_focus(TITLE);
         if copied {
@@ -444,12 +596,18 @@ impl App {
             self.set_focus(if missing.0 { TITLE } else { BODY });
             return false;
         }
+        if let Some(problem) = self.category_problem(CATEGORY) {
+            self.set_bar(Bar::Notice(problem));
+            return false;
+        }
+        let (category, starred) = self.tag();
+        let mut done = "✓ 已儲存".to_owned();
         let current = self.current.get();
         if current.is_none() || self.dirty() || self.repairing() {
             entry.title = entry.title.trim().to_owned();
             entry.code = entry.code.trim().to_owned();
             let result = match self.store.borrow_mut().as_mut() {
-                Some(store) => store.save(current, entry),
+                Some(store) => store.save(current, entry, &category, starred),
                 None => return false,
             };
             let index = match result {
@@ -463,17 +621,23 @@ impl App {
             };
             self.current.set(Some(index));
             self.last.set(index);
+            let tag = self.stored_tag(index);
             if let Some(saved) = self.entry(index) {
-                self.fill(&saved);
+                let query = self.text(SEARCH).to_lowercase();
+                self.fill(&saved, &tag);
+                self.settle();
+                if matches(&saved, &query) {
+                    self.update_list();
+                } else {
+                    self.clear_search();
+                }
             }
-            let shown = self.values();
-            *self.baseline.borrow_mut() = shown;
-            self.filter();
+            // 篩選不跟著換，才能在「未分類」裡一則接一則整理。
             if !self.view.borrow().contains(&index) {
-                self.clear_search();
+                done = format!("✓ 已存到「{}」", clip(category_name(&tag.0), 8));
             }
         }
-        self.set_bar(Bar::Done("✓ 已儲存".into()));
+        self.set_bar(Bar::Done(done));
         true
     }
 
@@ -489,11 +653,11 @@ impl App {
             self.set_bar(Bar::Failed(format!("沒有刪除成功：{error}")));
             return;
         }
-        self.filter();
+        self.update_list();
         match self.count() {
             0 => self.draft(None),
-            count => {
-                self.open(index.min(count - 1));
+            _ => {
+                self.open(self.nearest(index));
                 self.set_focus(if self.view.borrow().is_empty() {
                     SEARCH
                 } else {
@@ -540,6 +704,7 @@ impl App {
             return;
         }
         let same = current.and_then(|entry| self.position(&entry));
+        *self.filter.borrow_mut() = Filter::All;
         self.clear_search();
         if self.count() > 0 {
             self.open(same.unwrap_or(before.min(self.count() - 1)));
@@ -571,8 +736,10 @@ impl App {
         let taken = store.entries().iter().any(|e| e.code == code);
         let fresh = store.suggest_code();
         *self.store.borrow_mut() = Some(store);
+        // 別處改過後順序可能不同，舊的勾選不能沿用。
+        self.ticks.borrow_mut().clear();
         if !dirty {
-            self.filter();
+            self.update_list();
             match self.count() {
                 0 => self.draft(None),
                 count => self.open(same.unwrap_or(self.last.get()).min(count - 1)),
@@ -592,8 +759,9 @@ impl App {
                 code: fresh,
                 ..Entry::default()
             };
+            *self.baseline_tag.borrow_mut() = Tag::default();
         }
-        self.filter();
+        self.update_list();
         self.set_bar(Bar::Done("請再按一次儲存".into()));
         self.set_focus(SAVE);
     }
@@ -633,6 +801,8 @@ impl App {
                     self.set_focus(TITLE);
                 }
             },
+            After::Tick(index) => self.tick(index),
+            After::TickAll => self.tick_all(),
             After::Close => unsafe {
                 let _ = DestroyWindow(self.hwnd.get());
             },
@@ -648,7 +818,12 @@ impl App {
                     After::Select(index) => self.entry(index),
                     _ => None,
                 };
+                let viewed = self.viewed.borrow().clone();
                 if !self.save() {
+                    return;
+                }
+                // 儲存時清掉了搜尋字，就不能替使用者全選一份他沒看過的清單。
+                if after == After::TickAll && viewed != *self.viewed.borrow() {
                     return;
                 }
                 let moved = target.and_then(|entry| self.position(&entry));
@@ -660,13 +835,24 @@ impl App {
             (Bar::Import { added, .. }, ASK_A) => self.apply_import(added),
             (Bar::Ask(after), ASK_B) if after != After::Reset => self.apply(after),
             (Bar::Delete, ASK_A) => self.delete(),
+            (Bar::DeleteMany, ASK_A) => self.delete_ticked(),
             (Bar::Failed(_), ASK_B) => self.reload(),
             (Bar::Broken(_), ASK_A) => self.start(),
             (Bar::Broken(_), _) => self.apply(After::Close),
             _ => {
                 self.set_bar(Bar::Idle);
-                self.set_focus(BODY);
+                self.set_focus(self.home());
             }
+        }
+    }
+
+    /// 關掉提示後回到還需要處理的欄位。
+    fn home(&self) -> i32 {
+        match self.batch() {
+            true if self.category_problem(MOVE).is_some() => MOVE,
+            true => LIST,
+            false if self.category_problem(CATEGORY).is_some() => CATEGORY,
+            false => BODY,
         }
     }
 
@@ -675,11 +861,12 @@ impl App {
             return;
         }
         match (id, notice) {
-            (SEARCH, EN_CHANGE) => {
-                self.filter();
-                self.refresh();
-            }
+            (SEARCH, EN_CHANGE) => self.conditions_changed(),
             (TITLE | BODY | CODE, EN_CHANGE) => self.typed(id),
+            (FILTER, CBN_CLOSEUP) => self.choose_filter(),
+            (FILTER, CBN_SELCHANGE) if !self.dropped(FILTER) => self.choose_filter(),
+            (CATEGORY | MOVE, CBN_SELCHANGE) => self.picked_category(id),
+            (CATEGORY | MOVE, CBN_EDITCHANGE) => self.typed(id),
             (_, EN_SETFOCUS | EN_KILLFOCUS) if EDITS.contains(&id) => self.redraw_frames(),
             (LIST, LBN_SELCHANGE) => self.picked(),
             (CLEAR, BN_CLICKED) => {
@@ -687,14 +874,30 @@ impl App {
                 self.refresh();
                 self.set_focus(SEARCH);
             }
+            (SHOW_ALL, BN_CLICKED) => self.show_all(),
+            (CHECK_ALL, BN_CLICKED) if self.all_ticked() => self.untick(),
+            (CHECK_ALL, BN_CLICKED) => self.request(After::TickAll),
+            (UNTICK, BN_CLICKED) => self.untick(),
+            (MOVE_GO, BN_CLICKED) => self.move_ticked(),
+            (STAR_ON, BN_CLICKED) => self.star_ticked(true),
+            (STAR_OFF, BN_CLICKED) => self.star_ticked(false),
+            (DELETE_MANY, BN_CLICKED) => self.set_bar(Bar::DeleteMany),
+            (STAR, BN_CLICKED) => {
+                self.starred.set(!self.starred.get());
+                self.typed(STAR);
+            }
             (ADD, BN_CLICKED) => {
+                self.untick();
                 if self.current.get().is_none() && !self.dirty() {
                     self.set_focus(TITLE);
                 } else {
                     self.request(After::Add);
                 }
             }
-            (IMPORT, BN_CLICKED) => self.request(After::Import),
+            (IMPORT, BN_CLICKED) => {
+                self.untick();
+                self.request(After::Import);
+            }
             (COPY, BN_CLICKED) => self.request(After::Copy),
             (RESET, BN_CLICKED) => self.request(After::Reset),
             (DELETE, BN_CLICKED) => self.set_bar(Bar::Delete),
@@ -719,6 +922,10 @@ impl App {
     }
 
     fn picked(&self) {
+        // 勾選中用方向鍵只是移動位置，不開啟話術。
+        if self.batch() {
+            return;
+        }
         let row = send(self.item(LIST), LB_GETCURSEL, 0, 0);
         let index = self.view.borrow().get(row as usize).copied();
         if let Some(index) = index {
@@ -732,14 +939,21 @@ impl App {
     /// 回傳 true 表示已處理，不再交給控制項。
     fn key(&self, key: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
         let focus = unsafe { GetFocus() };
-        let id = unsafe { GetDlgCtrlID(focus) };
+        let id = self.id_of(focus);
+        // 展開的下拉清單自己處理 Enter 與 Esc。
+        if self.dropped(id) && [VK_RETURN, VK_ESCAPE].contains(&key) {
+            return false;
+        }
         if ctrl {
             match key {
-                VK_A if EDITS.contains(&id) => {
+                VK_A if EDITS.contains(&id) || COMBO_EDITS.contains(&id) => {
                     send(focus, EM_SETSEL, 0, -1);
                 }
+                VK_A if id == LIST => self.request(After::TickAll),
                 VK_S if self.store.borrow().is_some() => {
-                    self.save();
+                    if !self.batch() {
+                        self.save();
+                    }
                 }
                 VK_N if self.store.borrow().is_some() => self.command(ADD, BN_CLICKED),
                 VK_F if self.store.borrow().is_some() => {
@@ -753,7 +967,10 @@ impl App {
         match key {
             VK_TAB => unsafe {
                 self.keyboard.set(true);
-                let from = (!focus.is_invalid()).then_some(focus);
+                let from = (!focus.is_invalid()).then(|| match COMBOS.contains(&id) {
+                    true => self.item(id),
+                    false => focus,
+                });
                 if let Ok(next) = GetNextDlgTabItem(self.hwnd.get(), from, shift) {
                     let _ = SetFocus(Some(next));
                     if [SEARCH, TITLE, CODE].contains(&GetDlgCtrlID(next)) {
@@ -765,11 +982,28 @@ impl App {
                 let bar = self.bar.borrow().clone();
                 if !matches!(bar, Bar::Broken(_)) && !bar.choices().is_empty() {
                     self.set_bar(Bar::Idle);
-                    self.set_focus(BODY);
-                } else if id == SEARCH {
+                    self.set_focus(self.home());
+                } else if id == SEARCH && !self.text(SEARCH).is_empty() {
                     self.command(CLEAR, BN_CLICKED);
+                } else {
+                    self.untick();
                 }
             }
+            VK_SPACE if id == LIST => {
+                self.keyboard.set(true);
+                let row = send(focus, LB_GETCURSEL, 0, 0);
+                let index = self.view.borrow().get(row as usize).copied();
+                if let Some(index) = index {
+                    self.request(After::Tick(index));
+                }
+            }
+            VK_RETURN if id == FILTER => {
+                send(focus, CB_SHOWDROPDOWN, 1, 0);
+            }
+            VK_RETURN if id == CATEGORY => {
+                self.save();
+            }
+            VK_RETURN if id == MOVE => self.move_ticked(),
             VK_RETURN if BUTTONS.contains(&id) => {
                 send(focus, BM_CLICK, 0, 0);
             }
@@ -779,7 +1013,9 @@ impl App {
             }
             VK_RETURN if id == SEARCH => {
                 let first = self.view.borrow().first().copied();
-                if let Some(index) = first {
+                if self.batch() {
+                    self.set_focus(LIST);
+                } else if let Some(index) = first {
                     if self.current.get() != Some(index) {
                         self.request(After::Select(index));
                     }
@@ -789,7 +1025,8 @@ impl App {
                 }
             }
             VK_DOWN if id == SEARCH && self.visible(LIST) => self.set_focus(LIST),
-            VK_DELETE if id == LIST && self.current.get().is_some() => self.set_bar(Bar::Delete),
+            VK_DELETE if id == LIST && self.batch() => self.set_bar(Bar::DeleteMany),
+            VK_DELETE if id == LIST && self.listed() => self.set_bar(Bar::Delete),
             _ => {
                 self.keyboard.set(true);
                 return false;
@@ -811,39 +1048,72 @@ impl App {
 
     // ---- 清單 ----
 
-    fn filter(&self) {
+    /// 正在編輯的話術是否列在左邊。
+    fn listed(&self) -> bool {
+        self.current
+            .get()
+            .is_some_and(|index| self.view.borrow().contains(&index))
+    }
+
+    /// 依搜尋與篩選重列清單，並讓勾選只留在看得到的話術上。
+    fn update_list(&self) {
+        self.update_filters();
         let query = self.text(SEARCH).to_lowercase();
+        let filter = self.filter.borrow().clone();
         let rows: Vec<(usize, String)> = match self.store.borrow().as_ref() {
-            Some(store) => store
-                .entries()
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| matches(entry, &query))
-                .map(|(index, entry)| {
-                    let status = if entry.code.is_empty() {
-                        "待修正，"
-                    } else {
-                        ""
-                    };
-                    (
-                        index,
-                        format!("{status}{}，{}", entry.title, preview(&entry.text)),
-                    )
-                })
-                .collect(),
+            Some(store) => {
+                let mut ticks = self.ticks.borrow_mut();
+                let rows: Vec<_> = store
+                    .entries()
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, entry)| {
+                        filter.accepts(entry, store.category(*index), store.starred(*index))
+                            && matches(entry, &query)
+                    })
+                    .map(|(index, entry)| {
+                        let mut label = String::new();
+                        for (on, state) in [
+                            (ticks.contains(&index), "已勾選，"),
+                            (entry.code.is_empty(), "待修正，"),
+                            (store.starred(index), "星號，"),
+                        ] {
+                            if on {
+                                label.push_str(state);
+                            }
+                        }
+                        label += &format!("{}，{}", entry.title, preview(&entry.text));
+                        (index, label)
+                    })
+                    .collect();
+                ticks.retain(|index| rows.binary_search_by_key(index, |row| row.0).is_ok());
+                rows
+            }
             None => Vec::new(),
         };
         let list = self.item(LIST);
         *self.view.borrow_mut() = rows.iter().map(|row| row.0).collect();
+        let viewed = (query, filter);
+        let kept = viewed == self.viewed.replace(viewed.clone());
+        let top = send(list, LB_GETTOPINDEX, 0, 0);
+        let caret = send(list, LB_GETCURSEL, 0, 0);
         send(list, WM_SETREDRAW, 0, 0);
         send(list, LB_RESETCONTENT, 0, 0);
         for (_, label) in &rows {
             let label = HSTRING::from(label);
             send(list, LB_ADDSTRING, 0, label.as_ptr() as isize);
         }
+        if self.batch() {
+            let caret = if kept { caret } else { 0 };
+            send(list, LB_SETCURSEL, caret as usize, 0);
+        } else {
+            self.sync_selection();
+        }
+        if kept {
+            send(list, LB_SETTOPINDEX, top as usize, 0);
+        }
         send(list, WM_SETREDRAW, 1, 0);
         self.hot_row.set(-1);
-        self.sync_selection();
         self.relayout(true);
         self.redraw();
     }
@@ -852,10 +1122,13 @@ impl App {
         self.loading.set(true);
         self.set_text(SEARCH, "");
         self.loading.set(false);
-        self.filter();
+        self.update_list();
     }
 
     fn sync_selection(&self) {
+        if self.batch() {
+            return;
+        }
         let current = self.current.get();
         let row = self
             .view
@@ -873,7 +1146,7 @@ impl App {
 
     fn set_bar(&self, bar: Bar) {
         let focus = match &bar {
-            Bar::Delete => Some(ASK_B),
+            Bar::Delete | Bar::DeleteMany => Some(ASK_B),
             bar if !bar.choices().is_empty() => Some(ASK_A),
             _ => None,
         };
@@ -894,6 +1167,7 @@ impl App {
             }
         };
         match &*self.bar.borrow() {
+            Bar::Idle if self.batch() => String::new(),
             Bar::Idle if self.repairing() => "儲存前會自動備份".into(),
             Bar::Idle if self.dirty() => "還沒儲存".into(),
             Bar::Idle => String::new(),
@@ -904,6 +1178,7 @@ impl App {
             Bar::Ask(After::Reset) => "要放棄剛才輸入的內容嗎？".into(),
             Bar::Ask(_) => format!("{}還沒儲存，要先儲存嗎？", title()),
             Bar::Delete => format!("要刪除{}嗎？刪除後無法復原。", title()),
+            Bar::DeleteMany => self.delete_question(),
             Bar::Failed(error) => error.clone(),
             Bar::Broken(error) => format!("{error}\n原本的話術沒有被更動。"),
         }
@@ -918,15 +1193,28 @@ impl App {
         let broken = matches!(*self.bar.borrow(), Bar::Broken(_));
         let missing = self.missing.get();
         let choices = self.bar.borrow().choices();
-        self.set_text(
-            HEADING,
-            match (broken, draft) {
-                (true, _) => "打不開話術庫",
-                (_, true) => "新增話術",
-                _ if self.repairing() => "待修正",
-                _ => "修改話術",
-            },
-        );
+        let ticked = self.ticks.borrow().len();
+        let heading = match (broken, draft) {
+            (true, _) => "打不開話術庫".to_owned(),
+            _ if ticked > 0 => format!("已勾選 {ticked} 則"),
+            (_, true) => "新增話術".to_owned(),
+            _ if self.repairing() => "待修正".to_owned(),
+            _ => "修改話術".to_owned(),
+        };
+        self.set_text(HEADING, &heading);
+        self.set_text(DELETE_MANY, &format!("刪除這 {ticked} 則"));
+        let check_all = if self.all_ticked() {
+            "取消全選".to_owned()
+        } else {
+            format!("全選這 {} 則", self.view.borrow().len())
+        };
+        self.set_text(CHECK_ALL, &check_all);
+        let star = if self.starred.get() {
+            "已標星號"
+        } else {
+            "標星號"
+        };
+        self.set_text(STAR, star);
         self.set_text(TITLE_ERROR, if missing.0 { "請填標題" } else { "" });
         self.set_text(BODY_ERROR, if missing.1 { "請填回覆內容" } else { "" });
         self.set_text(
@@ -950,6 +1238,7 @@ impl App {
         }
         self.set_text(STATUS, &self.message());
         self.relayout(false);
+        self.deselect_combos();
         self.fit_scrollbar();
     }
 
@@ -970,6 +1259,8 @@ impl App {
                 broken: matches!(bar, Bar::Broken(_)),
                 draft: self.current.get().is_none(),
                 resettable: self.dirty() || self.current.get().is_none() && self.count() > 0,
+                batch: self.ticks.borrow().len(),
+                filled: self.count() > 0,
                 rows: !self.view.borrow().is_empty(),
                 searching: !self.text(SEARCH).is_empty(),
                 message: self.message(),
@@ -989,7 +1280,11 @@ impl App {
                 } else {
                     SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE
                 };
-            let area = area.unwrap_or_default();
+            let mut area = area.unwrap_or_default();
+            if COMBOS.contains(&id) {
+                // 下拉選單的高度包含展開後的清單，收合高度由選取欄決定。
+                area.bottom += organize::combo_drop(theme.dpi);
+            }
             unsafe {
                 let _ = SetWindowPos(
                     self.item(id),
@@ -1002,10 +1297,13 @@ impl App {
                 );
             }
         }
+        self.seat_combos(&theme);
+        self.deselect_combos();
+        let focused = self.id_of(focus);
         let lost = layout
             .controls()
             .iter()
-            .any(|(id, area)| area.is_none() && self.item(*id) == focus);
+            .any(|(id, area)| area.is_none() && *id == focused);
         if lost {
             self.set_focus(TITLE);
         }
@@ -1031,9 +1329,9 @@ impl App {
         for id in FIRST..=LAST {
             let font = match id {
                 HEADING => &theme.heading,
-                TITLE_LABEL | BODY_LABEL => &theme.strong,
-                SEARCH | TITLE | BODY | CODE => &theme.input,
-                CODE_LABEL | CODE_HINT => &theme.small,
+                TITLE_LABEL | BODY_LABEL | MOVE_LABEL => &theme.strong,
+                SEARCH | TITLE | BODY | CODE | CATEGORY | MOVE => &theme.input,
+                CATEGORY_LABEL | CODE_LABEL | CODE_HINT | BATCH_HINT | MOVE_HINT => &theme.small,
                 _ => &theme.body,
             };
             send(self.item(id), WM_SETFONT, font.0 .0 as usize, 0);
@@ -1044,6 +1342,7 @@ impl App {
         } else {
             w!("Explorer")
         };
+        self.style_combos(&theme, scroll);
         let dark = BOOL::from(palette.dark);
         unsafe {
             for id in [LIST, BODY] {
@@ -1075,7 +1374,7 @@ impl App {
         let palette = self.theme().palette;
         match &*self.bar.borrow() {
             Bar::Ask(_) | Bar::Notice(_) | Bar::Import { .. } => palette.ask,
-            Bar::Delete | Bar::Failed(_) => palette.alert,
+            Bar::Delete | Bar::DeleteMany | Bar::Failed(_) => palette.alert,
             _ => palette.back,
         }
     }
@@ -1134,13 +1433,17 @@ impl App {
             canvas.text(&theme.icon, p.muted, "\u{e721}", icon, center);
             canvas.fill(layout.foot, self.foot_color());
             if self.view.borrow().is_empty() {
+                let query = clip(self.text(SEARCH).trim(), 12);
+                let filter = self.filter.borrow();
                 let text = if self.count() == 0 {
-                    "還沒有話術。\n在右邊填好標題和回覆內容，按「儲存」就會出現在這裡。".to_owned()
+                    "還沒有話術。\n在右邊填好標題和回覆內容，按「儲存」就會出現在這裡。\n\n已經有話術檔？按上面的「匯入」。"
+                        .to_owned()
+                } else if query.is_empty() {
+                    format!("「{}」裡沒有話術。", filter.name())
+                } else if *filter == Filter::All {
+                    format!("找不到「{query}」\n換個詞試試看。")
                 } else {
-                    format!(
-                        "找不到「{}」\n換個詞試試看。",
-                        clip(self.text(SEARCH).trim(), 12)
-                    )
+                    format!("「{}」裡找不到\n「{query}」", filter.name())
                 };
                 let area = inset(layout.list, d(12));
                 canvas.text(&theme.body, p.muted, &text, area, DT_WORDBREAK);
@@ -1186,17 +1489,19 @@ impl App {
         let pressed = has(item, ODS_SELECTED);
         let hot = pressed || self.hot.get() == item.hwndItem;
         let under = match id {
-            ADD | IMPORT => p.pane,
+            ADD | IMPORT | SHOW_ALL | CHECK_ALL => p.pane,
             CLEAR => p.field,
-            COPY | DELETE => p.back,
+            COPY | DELETE | UNTICK | STAR | MOVE_GO | STAR_ON | STAR_OFF | DELETE_MANY => p.back,
             _ => self.foot_color(),
         };
         let quiet = if hot { p.row_hot } else { under };
         let (fill, ink, border) = match id {
             ASK_A if self.bar.borrow().destructive() => (p.danger, p.back, p.danger),
-            SAVE | ASK_A if hot => (p.fill_hot, p.on_fill, p.fill_hot),
-            SAVE | ASK_A => (p.fill, p.on_fill, p.fill),
-            COPY => (quiet, p.text, quiet),
+            SAVE | ASK_A | MOVE_GO if hot => (p.fill_hot, p.on_fill, p.fill_hot),
+            SAVE | ASK_A | MOVE_GO => (p.fill, p.on_fill, p.fill),
+            DELETE_MANY if hot => (p.row_hot, p.danger, p.danger),
+            DELETE_MANY => (p.field, p.danger, p.danger),
+            COPY | UNTICK | CHECK_ALL => (quiet, p.text, quiet),
             CLEAR => (quiet, p.muted, quiet),
             DELETE => (quiet, p.danger, quiet),
             _ if hot => (p.row_hot, p.text, p.edge),
@@ -1211,7 +1516,32 @@ impl App {
         let text = self.text(id);
         match id {
             CLEAR => canvas.text(&theme.icon, ink, "\u{e711}", area, center),
-            ADD => {
+            CHECK_ALL => {
+                let state = match (self.batch(), self.all_ticked()) {
+                    (_, true) => Some(true),
+                    (true, _) => None,
+                    _ => Some(false),
+                };
+                let square = RECT {
+                    left: d(14),
+                    ..area
+                };
+                let ink = if state == Some(false) { p.edge } else { p.text };
+                self.checkbox(&mut canvas, square, state, ink, p.field);
+                let text_area = RECT {
+                    left: d(CHECK_ZONE),
+                    ..area
+                };
+                let line = DT_VCENTER | DT_SINGLELINE;
+                canvas.text(&theme.body, p.text, &text, text_area, line);
+            }
+            ADD | STAR | STAR_ON | STAR_OFF => {
+                let glyph = match id {
+                    ADD => "\u{e710}",
+                    STAR if !self.starred.get() => "\u{e734}",
+                    STAR_OFF => "\u{e734}",
+                    _ => "\u{e735}",
+                };
                 let (icon, gap) = (d(16), d(8));
                 let width = measure(&theme.body, &text, 0).cx;
                 let left = (area.right - icon - gap - width) / 2;
@@ -1220,7 +1550,7 @@ impl App {
                     right: left + icon,
                     ..area
                 };
-                canvas.text(&theme.icon, p.accent, "\u{e710}", icon_area, center);
+                canvas.text(&theme.icon, p.accent, glyph, icon_area, center);
                 let text_area = RECT {
                     left: left + icon + gap,
                     ..area
@@ -1233,7 +1563,7 @@ impl App {
                     DT_VCENTER | DT_SINGLELINE,
                 );
             }
-            SAVE | ASK_A => canvas.text(&theme.strong, ink, &text, area, center),
+            SAVE | ASK_A | MOVE_GO => canvas.text(&theme.strong, ink, &text, area, center),
             _ => canvas.text(&theme.body, ink, &text, area, center),
         }
         canvas.blit(item.hDC, item.rcItem.left, item.rcItem.top);
@@ -1242,9 +1572,11 @@ impl App {
     fn draw_row(&self, item: &DRAWITEMSTRUCT) {
         let row = item.itemID as usize;
         let index = self.view.borrow().get(row).copied();
-        let Some(entry) = index.and_then(|index| self.entry(index)) else {
+        let Some((index, entry)) = index.and_then(|index| Some((index, self.entry(index)?))) else {
             return;
         };
+        let (category, starred) = self.stored_tag(index);
+        let ticked = self.ticks.borrow().contains(&index);
         let theme = self.theme();
         let p = theme.palette;
         let d = |v| dp(v, theme.dpi);
@@ -1256,7 +1588,12 @@ impl App {
         let Some(mut canvas) = Canvas::new(area.right, area.bottom) else {
             return;
         };
-        let selected = has(item, ODS_SELECTED);
+        // 勾選中改由勾選決定底色，避免把「目前位置」誤認成已勾選。
+        let selected = if self.batch() {
+            ticked
+        } else {
+            has(item, ODS_SELECTED)
+        };
         let (fill, ink, muted) = if selected {
             (p.row, p.on_row, p.on_row_muted)
         } else if self.hot_row.get() == row as i32 {
@@ -1275,26 +1612,56 @@ impl App {
             canvas.outline(card, d(8), d(2), ink, fill);
         }
         let line = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
-        let label = code_label(&entry);
-        let code_width = measure(&theme.small, label, 0).cx.min(d(88));
-        let right = area.right - d(14);
-        let title = RECT {
+        let square = RECT {
             left: d(14),
+            ..card
+        };
+        let box_ink = if selected { ink } else { p.edge };
+        self.checkbox(&mut canvas, square, Some(ticked), box_ink, fill);
+        let label = code_label(&entry);
+        let code_width = measure(&theme.small, label, 0).cx.min(d(72));
+        let right = area.right - d(14);
+        let star_width = if starred { d(22) } else { 0 };
+        let title = RECT {
+            left: d(CHECK_ZONE),
             top: d(9),
-            right: right - code_width - d(10),
+            right: right - code_width - star_width - d(10),
             bottom: d(35),
         };
+        if starred {
+            let star = RECT {
+                left: title.right + d(6),
+                right: title.right + d(6) + d(18),
+                ..title
+            };
+            let center = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+            let ink = if selected { ink } else { p.accent };
+            canvas.text(&theme.icon, ink, "\u{e735}", star, center);
+        }
         let code = RECT {
             left: right - code_width,
             right,
             ..title
         };
+        // 已經只看某一類時，每列再寫一次分類只是重複。
+        let filed = !category.is_empty() && !matches!(*self.filter.borrow(), Filter::Category(_));
+        let category_width = if filed {
+            measure(&theme.small, &category, 0).cx.min(d(84))
+        } else {
+            0
+        };
         let body = RECT {
             top: d(35),
-            right,
+            right: right - category_width - if filed { d(10) } else { 0 },
             bottom: d(59),
             ..title
         };
+        let place = RECT {
+            left: right - category_width,
+            right,
+            ..body
+        };
+        canvas.text(&theme.small, ink, &category, place, line);
         let name = if entry.title.is_empty() {
             "請填標題"
         } else {
@@ -1309,11 +1676,14 @@ impl App {
     /// WM_CTLCOLOR*：回傳底色筆刷並設定文字顏色。
     fn color(&self, dc: HDC, control: HWND) -> LRESULT {
         let p = self.theme().palette;
+        let own = unsafe { GetParent(control) }.unwrap_or_default() == self.hwnd.get();
         let (text, back) = match unsafe { GetDlgCtrlID(control) } {
+            // 下拉選單裡的輸入欄與清單，訊息由下拉選單轉送過來。
+            _ if !own => (p.text, p.field),
             LIST => (p.text, p.pane),
             SEARCH | TITLE | BODY | CODE => (p.text, p.field),
             TITLE_ERROR | BODY_ERROR => (p.danger, p.back),
-            CODE_LABEL | CODE_HINT => (p.muted, p.back),
+            CATEGORY_LABEL | CODE_LABEL | CODE_HINT | BATCH_HINT | MOVE_HINT => (p.muted, p.back),
             STATUS => (
                 match &*self.bar.borrow() {
                     Bar::Done(_) => p.ok,
@@ -1344,7 +1714,11 @@ impl App {
     }
 
     fn set_focus(&self, id: i32) {
-        let target = self.item(if self.visible(id) { id } else { ASK_A });
+        let target = [id, ASK_A, LIST, TITLE, SEARCH]
+            .into_iter()
+            .find(|&id| self.visible(id))
+            .unwrap_or(ASK_A);
+        let target = self.item(target);
         self.focus.set(target);
         unsafe {
             let _ = SetFocus(Some(target));
@@ -1383,12 +1757,45 @@ impl App {
             }
             // EDIT 會把 Ctrl+Backspace 當成可見的控制字元插入。
             WM_CHAR if msg.wParam.0 == 0x7f => return true,
-            WM_LBUTTONDOWN => self.keyboard.set(false),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                self.keyboard.set(false);
+                return self.press_row(msg);
+            }
+            WM_LBUTTONUP if self.ticking.replace(false) => return true,
             WM_MOUSEMOVE => self.hover(msg.hwnd, msg.lParam),
             WM_MOUSELEAVE => self.hover(HWND::default(), LPARAM(0)),
             _ => {}
         }
         false
+    }
+
+    /// 點勾選框就勾選；已經在勾選時，點整列都算。
+    fn press_row(&self, msg: &MSG) -> bool {
+        self.ticking.set(false);
+        let list = self.item(LIST);
+        if msg.hwnd != list
+            || !self.batch() && point(msg.lParam).x >= dp(CHECK_ZONE, self.theme().dpi)
+        {
+            return false;
+        }
+        let row = self.row_at(list, msg.lParam);
+        let index = self.view.borrow().get(row as usize).copied();
+        let Some(index) = index else {
+            return false;
+        };
+        self.ticking.set(true);
+        self.set_focus(LIST);
+        self.request(After::Tick(index));
+        true
+    }
+
+    fn row_at(&self, list: HWND, at: LPARAM) -> i32 {
+        let hit = send(list, LB_ITEMFROMPOINT, 0, at.0);
+        if hit >> 16 & 1 == 0 {
+            (hit & 0xffff) as i32
+        } else {
+            -1
+        }
     }
 
     /// 用滑鼠點清單後直接把游標放進內容，少點一次。
@@ -1397,6 +1804,7 @@ impl App {
             && !self.hwnd.get().is_invalid()
             && msg.hwnd == self.item(LIST)
             && self.current.get().is_some()
+            && !self.batch()
             && self.bar.borrow().choices().is_empty()
         {
             self.set_focus(BODY);
@@ -1406,12 +1814,7 @@ impl App {
     fn hover(&self, hwnd: HWND, at: LPARAM) {
         let list = self.item(LIST);
         let row = if hwnd == list {
-            let hit = send(list, LB_ITEMFROMPOINT, 0, at.0);
-            if hit >> 16 & 1 == 0 {
-                (hit & 0xffff) as i32
-            } else {
-                -1
-            }
+            self.row_at(list, at)
         } else {
             -1
         };
@@ -1452,13 +1855,14 @@ impl App {
                 WM_COMMAND => self.command((w.0 & 0xffff) as i32, (w.0 >> 16 & 0xffff) as u32),
                 WM_DRAWITEM => {
                     let item = &*(l.0 as *const DRAWITEMSTRUCT);
-                    if item.CtlID as i32 == LIST {
-                        self.draw_row(item);
-                    } else {
-                        self.draw_button(item);
+                    match item.CtlID as i32 {
+                        LIST => self.draw_row(item),
+                        id if COMBOS.contains(&id) => self.draw_choice(item),
+                        _ => self.draw_button(item),
                     }
                     return LRESULT(1);
                 }
+                NEW_CATEGORY => self.new_category(w.0 as i32),
                 WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX => {
                     return self.color(HDC(w.0 as *mut c_void), HWND(l.0 as *mut c_void));
                 }
@@ -1527,7 +1931,7 @@ impl App {
                     }
                 }
                 WM_SETFOCUS => {
-                    let id = GetDlgCtrlID(self.focus.get());
+                    let id = self.id_of(self.focus.get());
                     self.set_focus(if self.visible(id) { id } else { TITLE });
                 }
                 WM_CLOSE => self.close(),
