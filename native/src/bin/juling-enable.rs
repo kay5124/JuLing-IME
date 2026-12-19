@@ -170,14 +170,43 @@ fn retire_old_keyboards(
     Ok(())
 }
 
+// Windows can publish a changed profile after its setter has already returned.
+// Retry only reads. Never repeat a write over a user's subsequent selection.
+fn wait_for<T>(mut read: impl FnMut() -> Result<T>, mut pause: impl FnMut()) -> Result<T> {
+    for _ in 0..30 {
+        if let Ok(value) = read() {
+            return Ok(value);
+        }
+        pause();
+    }
+    read()
+}
+
+fn pause() {
+    std::thread::sleep(std::time::Duration::from_millis(100));
+}
+
+unsafe fn confirmed() -> Result<Keyboards> {
+    let list = profiles()?;
+    check_enabled(&list)?.ensure_current(is_default(&list)?)
+}
+
 unsafe fn cleanup(install: InstallTip) -> Result<()> {
     retire_old_keyboards(
-        || {
-            let list = profiles()?;
-            check_enabled(&list)?.ensure_current(is_default(&list)?)
-        },
+        || wait_for(|| confirmed(), pause),
         |old| install(PCWSTR(HSTRING::from(old).as_ptr()), ILOT_UNINSTALL).ok(),
     )
+    .or_else(|_| {
+        wait_for(
+            || {
+                if confirmed()?.legacy.contains(&true) {
+                    return Err(E_FAIL.into());
+                }
+                Ok(())
+            },
+            pause,
+        )
+    })
 }
 
 unsafe fn cleanup_on_login(schedule: bool) -> Result<()> {
@@ -223,9 +252,10 @@ fn finish_switch(
     activate: impl FnOnce() -> Result<()>,
     cleanup_now: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    let saved = make_default();
+    if let Err(error) = make_default() {
+        eprintln!("設定預設鍵盤回報 {:?}，將查核實際狀態", error.code());
+    }
     let switched = activate();
-    saved?;
     cleanup_now()?;
     switched
 }
@@ -260,20 +290,19 @@ unsafe fn configure(action: Action) -> Result<()> {
     let address = GetProcAddress(module, s!("SetDefaultLayoutOrTip")).ok_or(E_FAIL)?;
     let set_default: InstallTip = std::mem::transmute(address);
     if !Keyboards::read(&profiles()?)?.current {
-        install(id, 0).ok()?;
+        let _ = install(id, 0);
     }
-    let list = profiles()?;
-    check_enabled(&list)?;
+    if let Err(error) = wait_for(|| check_enabled(&profiles()?), pause) {
+        eprintln!("未確認新版鍵盤啟用 {:?}", error.code());
+        return finish_cleanup(Err(error), |retry| cleanup_on_login(retry));
+    }
     finish_switch(
         || {
-            set_default(id, 0).ok()?;
-            list.SetDefaultLanguageProfile(LANG, &CLASS, &PROFILE)?;
-            if !is_default(&list)? {
-                return Err(E_FAIL.into());
-            }
-            Ok(())
+            let primary = set_default(id, 0).ok();
+            profiles()?.SetDefaultLanguageProfile(LANG, &CLASS, &PROFILE)?;
+            primary
         },
-        || switch_session(&list),
+        || switch_session(&profiles()?),
         || finish_cleanup(cleanup(install), |retry| cleanup_on_login(retry)),
     )
 }
@@ -291,7 +320,11 @@ fn main() -> ExitCode {
     let Some(action) = operation(&argument) else {
         return ExitCode::FAILURE;
     };
-    let success = unsafe { run(action) }.is_ok();
+    let result = unsafe { run(action) };
+    if let Err(error) = &result {
+        eprintln!("鍵盤操作 {action:?} 失敗 {:?}", error.code());
+    }
+    let success = result.is_ok();
     if argument == "--repair" {
         use windows::Win32::UI::WindowsAndMessaging::*;
         if success {
@@ -355,7 +388,7 @@ fn verified_default_allows_cleanup_even_when_session_switch_fails() {
                 Err(E_FAIL.into())
             },
         );
-        assert_eq!(stage.get(), if save { 3 } else { 2 });
+        assert_eq!(stage.get(), 3);
         assert!(result.is_err());
     }
 }
@@ -514,6 +547,32 @@ fn failed_or_stale_removal_is_not_success_and_does_not_skip_the_second_profile()
 }
 
 #[test]
+fn delayed_profile_reads_recover_or_time_out_without_repeating_writes() {
+    for ready in [0, 3, 30, 31] {
+        let mut attempts = 0;
+        let mut pauses = 0;
+        let read = wait_for(
+            || {
+                attempts += 1;
+                (attempts > ready)
+                    .then_some(())
+                    .ok_or_else(|| E_FAIL.into())
+            },
+            || pauses += 1,
+        );
+        assert_eq!(read.is_ok(), ready <= 30);
+        assert_eq!(pauses, ready.min(30));
+        assert_eq!(attempts, pauses + 1);
+    }
+}
+
+#[test]
+fn late_default_confirmation_still_runs_the_verified_cleanup() {
+    let result = finish_switch(|| Err(E_FAIL.into()), || Ok(()), || Ok(()));
+    assert!(result.is_ok());
+}
+
+#[test]
 #[ignore = "read-only probe of the current desktop"]
 fn read_active_keyboard() -> Result<()> {
     unsafe {
@@ -521,6 +580,7 @@ fn read_active_keyboard() -> Result<()> {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let list = profiles()?;
         println!("JuLing profiles {:?}", Keyboards::read(&list)?);
+        println!("Current profile is default: {:?}", is_default(&list));
         drop(list);
         CoUninitialize();
     }
