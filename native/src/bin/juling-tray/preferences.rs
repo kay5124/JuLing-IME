@@ -1,4 +1,4 @@
-//! 選單上的全域偏好。直接讀寫設定檔，不建立 Engine，以免把詞庫包進來。
+//! 選單上的全域偏好。不使用 Engine 的查詞功能，建置時才能把詞庫排除在外。
 use juling_engine as engine;
 use std::{io, path::Path};
 
@@ -25,13 +25,41 @@ pub type Shown = [(Preference, Option<bool>); ALL.len()];
 type Read = fn(&Path) -> io::Result<bool>;
 type Save = fn(&Path, bool) -> io::Result<()>;
 
-// 引擎合入混打和預測的讀寫函式後，換掉 access 裡的這兩個並刪除。
-fn pending_read(_: &Path) -> io::Result<bool> {
-    Err(io::ErrorKind::Unsupported.into())
+/// 引擎沒有公開這兩項的讀寫函式，只能經由 `Engine`；設定檔損壞時沿用引擎的預設值「開」。
+fn switch(
+    dir: &Path,
+    value: bool,
+    get: fn(&engine::Engine) -> bool,
+    toggle: fn(&mut engine::Engine),
+) -> io::Result<()> {
+    let mut engine = engine::Engine::new(dir.to_owned());
+    if get(&engine) != value {
+        toggle(&mut engine);
+    }
+    // 儲存失敗時引擎會保留原值。
+    if get(&engine) == value {
+        Ok(())
+    } else {
+        Err(io::Error::other("無法儲存設定"))
+    }
 }
 
-fn pending_save(_: &Path, _: bool) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
+fn read_mixed_input(dir: &Path) -> io::Result<bool> {
+    Ok(engine::Engine::new(dir.to_owned()).mixed_input())
+}
+
+fn save_mixed_input(dir: &Path, value: bool) -> io::Result<()> {
+    use engine::Engine;
+    switch(dir, value, Engine::mixed_input, Engine::toggle_mixed_input)
+}
+
+fn read_prediction(dir: &Path) -> io::Result<bool> {
+    Ok(engine::Engine::new(dir.to_owned()).prediction())
+}
+
+fn save_prediction(dir: &Path, value: bool) -> io::Result<()> {
+    use engine::Engine;
+    switch(dir, value, Engine::prediction, Engine::toggle_prediction)
 }
 
 impl Preference {
@@ -64,7 +92,8 @@ impl Preference {
             Self::Simplified => (engine::read_mode, engine::save_mode),
             Self::FullWidth => (engine::read_full_width, engine::save_full_width),
             Self::AutoSelect => (engine::read_auto_select, engine::save_auto_select),
-            Self::MixedInput | Self::Prediction => (pending_read, pending_save),
+            Self::MixedInput => (read_mixed_input, save_mixed_input),
+            Self::Prediction => (read_prediction, save_prediction),
         }
     }
 
@@ -100,18 +129,13 @@ pub mod tests {
         }
     }
 
-    pub const CONNECTED: [Preference; 3] = [
-        Preference::Simplified,
-        Preference::FullWidth,
-        Preference::AutoSelect,
-    ];
-
     #[test]
     fn each_preference_is_saved_alone_and_reaches_a_running_engine() {
         let folder = Folder::new("alone");
         let dir = folder.0.as_path();
         let mut running = engine::Engine::new(dir.to_owned());
-        for item in CONNECTED {
+        assert!(running.mixed_input() && running.prediction());
+        for item in ALL {
             let before = read(Some(dir));
             let (_, value) = before[item as usize - 11];
             item.save(dir, !value.unwrap()).unwrap();
@@ -127,6 +151,14 @@ pub mod tests {
         }
         running.refresh_mode();
         assert!(running.simplified() && running.full_width() && !running.auto_select());
+        assert!(!running.mixed_input() && !running.prediction());
+        for item in ALL {
+            let (_, value) = read(Some(dir))[item as usize - 11];
+            item.save(dir, !value.unwrap()).unwrap();
+        }
+        running.refresh_mode();
+        assert!(!running.simplified() && !running.full_width() && running.auto_select());
+        assert!(running.mixed_input() && running.prediction());
     }
 
     #[test]
@@ -140,12 +172,14 @@ pub mod tests {
     }
 
     #[test]
-    fn unavailable_engine_switches_stay_disabled() {
-        let folder = Folder::new("pending");
-        for item in ALL.into_iter().filter(|item| !CONNECTED.contains(item)) {
-            assert!(item.access().0(&folder.0).is_err());
-            assert!(item.save(&folder.0, true).is_err());
+    fn a_failed_engine_switch_is_an_error() {
+        let folder = Folder::new("engine");
+        // 用資料夾佔住檔名，讓儲存一定失敗。
+        for name in ["mixed-input.txt", "prediction.txt"] {
+            std::fs::create_dir(folder.0.join(name)).unwrap();
         }
-        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 0);
+        for item in [Preference::MixedInput, Preference::Prediction] {
+            assert!(item.save(&folder.0, false).is_err());
+        }
     }
 }
