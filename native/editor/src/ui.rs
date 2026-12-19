@@ -3,6 +3,7 @@
 //! 控制項會在 `SendMessageW` 期間同步回呼視窗程序，所以狀態全用 Cell／RefCell，
 //! 借用必須在呼叫任何會送訊息的 Win32 函式之前結束。
 
+mod export;
 mod layout;
 mod organize;
 mod paint;
@@ -10,6 +11,7 @@ mod paint;
 mod tests;
 
 use crate::library::{Entry, ImportPlan, Library};
+use export::Export;
 use layout::Layout;
 use organize::{category_name, Filter, Tag};
 use paint::{dp, inset, measure, rgb, Canvas, Palette, Theme};
@@ -80,17 +82,19 @@ const MOVE_HINT: i32 = 136;
 const STAR_ON: i32 = 137;
 const STAR_OFF: i32 = 138;
 const DELETE_MANY: i32 = 139;
+const EXPORT: i32 = 140;
 const FIRST: i32 = SEARCH_LABEL;
-const LAST: i32 = DELETE_MANY;
+const LAST: i32 = EXPORT;
 
 const EDITS: [i32; 4] = [SEARCH, TITLE, BODY, CODE];
 /// 下拉選單；`COMBO_EDITS` 除了挑選也能直接輸入。
 const COMBOS: [i32; 3] = [FILTER, CATEGORY, MOVE];
 const COMBO_EDITS: [i32; 2] = [CATEGORY, MOVE];
-const BUTTONS: [i32; 18] = [
+const BUTTONS: [i32; 19] = [
     CLEAR,
     ADD,
     IMPORT,
+    EXPORT,
     RESET,
     SAVE,
     ASK_C,
@@ -141,6 +145,8 @@ trait Store {
     /// 只計算新增與略過的筆數，確認後才由 `apply_import` 寫入。
     fn preview_import(&mut self, path: &Path) -> Outcome<(usize, usize)>;
     fn apply_import(&mut self) -> Outcome<()>;
+    /// 只建立新檔，回傳匯出的筆數。
+    fn export(&self, path: &Path, indices: &[usize]) -> Outcome<usize>;
 }
 
 struct Disk {
@@ -200,6 +206,9 @@ impl Store for Disk {
             None => Err("請重新選擇檔案".into()),
         }
     }
+    fn export(&self, path: &Path, indices: &[usize]) -> Outcome<usize> {
+        self.library.export(path, indices)
+    }
 }
 
 type Opener = Box<dyn Fn() -> Outcome<Box<dyn Store>>>;
@@ -226,6 +235,7 @@ enum Bar {
     Notice(String),
     Ask(After),
     Import { added: usize, skipped: usize },
+    Export(Export),
     Delete,
     DeleteMany,
     Failed(String),
@@ -241,6 +251,8 @@ impl Bar {
             Self::Ask(_) => &["儲存", "不儲存", "繼續編輯"],
             Self::Notice(_) => &["知道了"],
             Self::Import { .. } => &["全部加入", "取消"],
+            Self::Export(Export { problem: None, .. }) => &["選擇存檔位置", "取消"],
+            Self::Export(_) => &["重新選擇", "取消"],
             Self::Delete | Self::DeleteMany => &["刪除", "取消"],
             Self::Failed(_) => &["知道了", "重新讀取"],
             Self::Broken(_) => &["再試一次", "關閉"],
@@ -260,6 +272,7 @@ struct App {
     ready: Cell<bool>,
     opener: Opener,
     picker: Picker,
+    saver: Picker,
     store: RefCell<Option<Box<dyn Store>>>,
     theme: RefCell<Rc<Theme>>,
     /// 搜尋後看得到的話術，內容是未篩選清單的索引。
@@ -291,12 +304,13 @@ struct App {
 }
 
 impl App {
-    fn new(opener: Opener, picker: Picker) -> Self {
+    fn new(opener: Opener, picker: Picker, saver: Picker) -> Self {
         Self {
             hwnd: Cell::default(),
             ready: Cell::new(false),
             opener,
             picker,
+            saver,
             store: RefCell::new(None),
             theme: RefCell::new(Rc::new(Theme::new(Palette::system(), 96))),
             view: RefCell::default(),
@@ -380,6 +394,7 @@ impl App {
             (CLEAR, w!("BUTTON"), "清除搜尋", button),
             (ADD, w!("BUTTON"), "新增話術", button),
             (IMPORT, w!("BUTTON"), "匯入", button),
+            (EXPORT, w!("BUTTON"), "匯出", button),
             (FILTER_LABEL, w!("STATIC"), "只看這一類", NO_PREFIX),
             (FILTER, w!("COMBOBOX"), "", pick),
             (CHECK_ALL, w!("BUTTON"), "", button),
@@ -833,6 +848,7 @@ impl App {
                 }
             }
             (Bar::Import { added, .. }, ASK_A) => self.apply_import(added),
+            (Bar::Export(export), ASK_A) => self.export(export),
             (Bar::Ask(after), ASK_B) if after != After::Reset => self.apply(after),
             (Bar::Delete, ASK_A) => self.delete(),
             (Bar::DeleteMany, ASK_A) => self.delete_ticked(),
@@ -898,6 +914,7 @@ impl App {
                 self.untick();
                 self.request(After::Import);
             }
+            (EXPORT, BN_CLICKED) => self.ask_export(),
             (COPY, BN_CLICKED) => self.request(After::Copy),
             (RESET, BN_CLICKED) => self.request(After::Reset),
             (DELETE, BN_CLICKED) => self.set_bar(Bar::Delete),
@@ -1175,6 +1192,7 @@ impl App {
             Bar::Import { added, skipped } => {
                 format!("新增 {added} 則、略過重複 {skipped} 則，原有話術不會被改掉。")
             }
+            Bar::Export(export) => self.export_question(export),
             Bar::Ask(After::Reset) => "要放棄剛才輸入的內容嗎？".into(),
             Bar::Ask(_) => format!("{}還沒儲存，要先儲存嗎？", title()),
             Bar::Delete => format!("要刪除{}嗎？刪除前會自動備份。", title()),
@@ -1373,7 +1391,7 @@ impl App {
     fn foot_color(&self) -> u32 {
         let palette = self.theme().palette;
         match &*self.bar.borrow() {
-            Bar::Ask(_) | Bar::Notice(_) | Bar::Import { .. } => palette.ask,
+            Bar::Ask(_) | Bar::Notice(_) | Bar::Import { .. } | Bar::Export(_) => palette.ask,
             Bar::Delete | Bar::DeleteMany | Bar::Failed(_) => palette.alert,
             _ => palette.back,
         }
@@ -1489,7 +1507,7 @@ impl App {
         let pressed = has(item, ODS_SELECTED);
         let hot = pressed || self.hot.get() == item.hwndItem;
         let under = match id {
-            ADD | IMPORT | SHOW_ALL | CHECK_ALL => p.pane,
+            ADD | IMPORT | EXPORT | SHOW_ALL | CHECK_ALL => p.pane,
             CLEAR => p.field,
             COPY | DELETE | UNTICK | STAR | MOVE_GO | STAR_ON | STAR_OFF | DELETE_MANY => p.back,
             _ => self.foot_color(),
@@ -2189,7 +2207,11 @@ pub fn run() {
         };
         Ok(Box::new(disk) as Box<dyn Store>)
     });
-    let app = Rc::new(App::new(opener, Box::new(pick_file)));
+    let app = Rc::new(App::new(
+        opener,
+        Box::new(pick_file),
+        Box::new(export::pick_target),
+    ));
     let work = work_area(unsafe { GetForegroundWindow() });
     if app
         .create(POINT {
