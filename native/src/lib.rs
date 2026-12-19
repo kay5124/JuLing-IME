@@ -10,7 +10,7 @@ use windows::{
 
 mod bridge;
 mod edit;
-pub use bridge::serve;
+pub use bridge::{serve, serve_with_startup};
 mod installed;
 mod menu;
 mod popup;

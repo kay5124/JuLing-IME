@@ -32,11 +32,11 @@ fn restore_tray() -> Option<()> {
 }
 
 fn main() -> std::process::ExitCode {
-    #[cfg(not(test))]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--session-v1")) {
+    let result = juling_tip::serve_with_startup(env!("CARGO_PKG_VERSION"), || {
+        #[cfg(not(test))]
         let _ = restore_tray();
-    }
-    if juling_tip::serve(env!("CARGO_PKG_VERSION")).is_ok() {
+    });
+    if result.is_ok() {
         std::process::ExitCode::SUCCESS
     } else {
         std::process::ExitCode::FAILURE

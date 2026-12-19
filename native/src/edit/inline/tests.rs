@@ -4,6 +4,7 @@ use super::*;
 struct Document {
     text: RefCell<Vec<u16>>,
     selection: Cell<TS_SELECTION_ACP>,
+    truncate: Cell<bool>,
 }
 
 #[implement(ITextStoreACP)]
@@ -121,15 +122,31 @@ impl ITextStoreACP_Impl for TextStore_Impl {
         } else {
             unsafe { std::slice::from_raw_parts(pchtext.0, cch as usize) }
         };
+        let input = if self.doc.truncate.get() && input.len() > 1 {
+            &input[..1]
+        } else {
+            input
+        };
         let mut text = self.doc.text.borrow_mut();
         if text.get(acpstart as usize..acpend as usize).is_none() {
             return Err(TS_E_INVALIDPOS.into());
         }
         text.splice(acpstart as usize..acpend as usize, input.iter().copied());
+        let mut selection = self.doc.selection.get();
+        let adjust = |pos: i32| {
+            if pos <= acpstart {
+                pos
+            } else {
+                acpstart + input.len() as i32 + (pos - acpend).max(0)
+            }
+        };
+        selection.acpStart = adjust(selection.acpStart);
+        selection.acpEnd = adjust(selection.acpEnd);
+        self.doc.selection.set(selection);
         Ok(TS_TEXTCHANGE {
             acpStart: acpstart,
             acpOldEnd: acpend,
-            acpNewEnd: acpstart + cch as i32,
+            acpNewEnd: acpstart + input.len() as i32,
         })
     }
     fn GetFormattedText(&self, _acpstart: i32, _acpend: i32) -> Result<IDataObject> {
@@ -361,6 +378,18 @@ fn real_tsf_composition_in_middle_of_existing_text() -> Result<()> {
         state.client.set(client);
         step("ㄉ", 1, 1, None)?;
         state.reset();
+        assert_eq!(String::from_utf16_lossy(&doc.text.borrow()), "前中A国後");
+        doc.truncate.set(true);
+        assert!(step("注音", 2, 2, None).is_err());
+        state.reset();
+        doc.truncate.set(false);
+        assert_eq!(String::from_utf16_lossy(&doc.text.borrow()), "前中A国後");
+        step("ㄓ", 1, 1, None)?;
+        let pending = state.inline.take().unwrap();
+        let owner = ctx.cast::<ITfContextOwnerCompositionServices>()?;
+        owner.TerminateComposition(None).expect("終止待清除的組字");
+        assert!(pending.ended.get());
+        pending.cancel(client);
         assert_eq!(String::from_utf16_lossy(&doc.text.borrow()), "前中A国後");
         doc.selection.set(TS_SELECTION_ACP {
             acpStart: 1,

@@ -187,6 +187,10 @@ fn serve_session(pipe: Channel, parent: Handle, build: [u32; 3]) -> Result<()> {
 }
 
 pub fn serve(build: &str) -> Result<()> {
+    serve_with_startup(build, || {})
+}
+
+pub fn serve_with_startup(build: &str, ready: impl FnOnce()) -> Result<()> {
     use windows::Win32::UI::HiDpi::*;
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
@@ -214,5 +218,7 @@ pub fn serve(build: &str) -> Result<()> {
     if args.next().is_some() {
         return Err(E_INVALIDARG.into());
     }
-    serve_session(pipe, parent, version(build).ok_or(E_INVALIDARG)?)
+    let build = version(build).ok_or(E_INVALIDARG)?;
+    ready();
+    serve_session(pipe, parent, build)
 }

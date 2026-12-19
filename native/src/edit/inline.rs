@@ -8,7 +8,7 @@ mod tests;
 pub(crate) struct Inline {
     context: ITfContext,
     composition: ITfComposition,
-    expected: RefCell<Vec<u16>>,
+    expected: Rc<RefCell<Vec<u16>>>,
     ended: Rc<Cell<bool>>,
 }
 
@@ -16,6 +16,7 @@ pub(crate) struct Inline {
 struct Sink {
     _life: Lifetime,
     state: Weak<State>,
+    expected: Rc<RefCell<Vec<u16>>>,
     ended: Rc<Cell<bool>>,
 }
 
@@ -24,20 +25,18 @@ impl ITfCompositionSink_Impl for Sink_Impl {
         if self.ended.replace(true) {
             return Ok(());
         }
-        let Some(state) = self.state.upgrade() else {
-            return Ok(());
-        };
-        let current = state.inline.borrow().clone();
-        if let Some(active) = current {
-            if Rc::ptr_eq(&active.ended, &self.ended)
-                && composition.as_ref() == Some(&active.composition)
-            {
+        if let Some(state) = self.state.upgrade() {
+            let active = state.inline.borrow().clone();
+            if active.is_some_and(|a| Rc::ptr_eq(&a.ended, &self.ended)) {
                 state.inline.take();
                 state.reset();
-                unsafe {
-                    if let Ok(range) = active.owned_range(ec) {
-                        let _ = erase(&range, ec);
-                    }
+            }
+        }
+        if let Some(composition) = composition.as_ref() {
+            unsafe {
+                let expected = self.expected.borrow().clone();
+                if let Ok(range) = verified_range(composition, ec, &expected) {
+                    let _ = erase(&range, ec);
                 }
             }
         }
@@ -78,6 +77,26 @@ unsafe fn position(
     Ok(target)
 }
 
+unsafe fn contents(range: &ITfRange, ec: u32, limit: usize) -> Result<Vec<u16>> {
+    let mut actual = vec![0u16; limit + 1];
+    let mut count = 0;
+    range.GetText(ec, 0, &mut actual, &mut count)?;
+    actual.truncate(count as usize);
+    Ok(actual)
+}
+
+unsafe fn verified_range(
+    composition: &ITfComposition,
+    ec: u32,
+    expected: &[u16],
+) -> Result<ITfRange> {
+    let range = composition.GetRange()?;
+    if contents(&range, ec, expected.len())? != expected {
+        return Err(TF_E_DISCONNECTED.into());
+    }
+    Ok(range)
+}
+
 impl Inline {
     pub(super) unsafe fn start(
         ctx: &ITfContext,
@@ -90,9 +109,11 @@ impl Inline {
         }
         let owner = ctx.cast::<ITfContextComposition>().ok()?;
         let ended = Rc::new(Cell::new(false));
+        let expected = Rc::new(RefCell::default());
         let sink: ITfCompositionSink = Sink {
             _life: Lifetime::new(),
             state: Rc::downgrade(state),
+            expected: expected.clone(),
             ended: ended.clone(),
         }
         .into();
@@ -103,21 +124,14 @@ impl Inline {
         Some(Rc::new(Self {
             context: ctx.clone(),
             composition,
-            expected: RefCell::default(),
+            expected,
             ended,
         }))
     }
 
     unsafe fn owned_range(&self, ec: u32) -> Result<ITfRange> {
-        let range = self.composition.GetRange()?;
-        let len = self.expected.borrow().len();
-        let mut actual = vec![0u16; len + 1];
-        let mut count = 0;
-        range.GetText(ec, 0, &mut actual, &mut count)?;
-        if count as usize != len || actual[..len] != *self.expected.borrow() {
-            return Err(TF_E_DISCONNECTED.into());
-        }
-        Ok(range)
+        let expected = self.expected.borrow().clone();
+        verified_range(&self.composition, ec, &expected)
     }
 
     pub(super) unsafe fn update(&self, ec: u32, preview: &Preedit) -> Result<ITfRange> {
@@ -129,6 +143,13 @@ impl Inline {
         }
         if text != *self.expected.borrow() {
             range.SetText(ec, 0, &text)?;
+            let actual = contents(&self.composition.GetRange()?, ec, len)?;
+            if actual != text {
+                if text.starts_with(&actual) {
+                    self.expected.replace(actual);
+                }
+                return Err(TF_E_DISCONNECTED.into());
+            }
             self.expected.replace(text);
         }
         if self.ended.get() {
