@@ -92,11 +92,15 @@ impl Layout {
             return out;
         }
 
-        // 左欄：新增、匯入、搜尋、篩選、全選、清單。
-        let import = button("匯入");
-        let add = pane - edge * 2 - import - d(8);
-        out.put(ADD, rect(edge, d(20), add, d(48)));
-        out.put(IMPORT, rect(edge + add + d(8), d(20), import, d(48)));
+        // 左欄：新增、匯入、匯出、搜尋、篩選、全選、清單。
+        let mut file_left = pane - edge;
+        for (id, label) in [(EXPORT, "匯出"), (IMPORT, "匯入")] {
+            let w = button(label);
+            file_left -= w;
+            out.put(id, rect(file_left, d(20), w, d(48)));
+            file_left -= d(8);
+        }
+        out.put(ADD, rect(edge, d(20), file_left - edge, d(48)));
         out.search_frame = rect(edge, d(80), pane - edge * 2, d(44));
         let frame = out.search_frame;
         let clear = if content.searching { d(40) } else { d(12) };

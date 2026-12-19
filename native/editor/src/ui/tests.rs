@@ -12,6 +12,8 @@ struct Shared {
     fail: Cell<bool>,
     picked: Cell<bool>,
     writes: Cell<usize>,
+    target: RefCell<Option<PathBuf>>,
+    exported: RefCell<Vec<(PathBuf, Vec<usize>)>>,
 }
 
 struct Fake(Rc<Shared>, Vec<Entry>, Vec<Tag>);
@@ -109,6 +111,15 @@ impl Store for Fake {
         }
         self.write()
     }
+    fn export(&self, path: &Path, indices: &[usize]) -> Outcome<usize> {
+        if self.0.fail.get() {
+            return Err("磁碟空間不足".into());
+        }
+        assert!(!indices.is_empty(), "空清單會變成匯出全部");
+        let call = (path.to_owned(), indices.to_vec());
+        self.0.exported.borrow_mut().push(call);
+        Ok(indices.len())
+    }
 }
 
 fn entry(code: &str, title: &str, text: &str) -> Entry {
@@ -150,7 +161,7 @@ fn bench(entries: Vec<Entry>) -> Bench {
         entries: RefCell::new(entries),
         ..Default::default()
     });
-    let (opened, picked) = (disk.clone(), disk.clone());
+    let (opened, picked, target) = (disk.clone(), disk.clone(), disk.clone());
     let app = Rc::new(App::new(
         Box::new(move || {
             if opened.fail.get() {
@@ -162,6 +173,7 @@ fn bench(entries: Vec<Entry>) -> Bench {
             Ok(Box::new(Fake(opened.clone(), entries, tags)) as Box<dyn Store>)
         }),
         Box::new(move |_| picked.picked.get().then(|| "話術.txt".into())),
+        Box::new(move |_| target.target.borrow().clone()),
     ));
     app.create(POINT::default()).unwrap();
     let bench = Bench {
@@ -601,6 +613,8 @@ fn real_library_round_trip_from_controls_to_ime() {
     let input = dir.join("incoming.txt");
     std::fs::write(&input, "hi|重複|不要覆蓋\nshipping|寄送|已寄出\\n明天到").unwrap();
     let source = input.clone();
+    let shared = dir.join("分享.txt");
+    let target = shared.clone();
     let app = Rc::new(App::new(
         Box::new(move || {
             Ok(Box::new(Disk {
@@ -609,6 +623,7 @@ fn real_library_round_trip_from_controls_to_ime() {
             }))
         }),
         Box::new(move |_| Some(source.clone())),
+        Box::new(move |_| Some(target.clone())),
     ));
     app.create(POINT::default()).unwrap();
     let b = Bench {
@@ -669,6 +684,28 @@ fn real_library_round_trip_from_controls_to_ime() {
     let saved = read();
     let last = saved.entries().len() - 1;
     assert_eq!((saved.category(last), saved.starred(last)), ("進度", true));
+    b.click(EXPORT);
+    b.click(ASK_A);
+    assert_eq!(b.text(STATUS), format!("✓ 已匯出 {} 則", last + 1));
+    let file = std::fs::read(&shared).unwrap();
+    b.click(EXPORT);
+    b.click(ASK_A);
+    assert!(b.text(STATUS).contains("已經有「分享.txt」了"));
+    assert_eq!(std::fs::read(&shared).unwrap(), file, "同名檔案不覆蓋");
+    b.click(ASK_B);
+    let friend = dir.join("friend");
+    std::fs::create_dir(&friend).unwrap();
+    let mut received = Library::open_at(friend).unwrap();
+    let plan = received.preview_import(&shared).unwrap();
+    received.apply_import(plan).unwrap();
+    let got = received.entries().iter().position(|e| e.code == code);
+    let got = got.unwrap();
+    assert_eq!(received.entries()[got], saved.entries()[last]);
+    assert_eq!(
+        (received.category(got), received.starred(got)),
+        ("進度", false),
+        "分類跟著走，星號是個人的"
+    );
     b.click(CHECK_ALL);
     b.type_category(MOVE, "舊的");
     b.click(MOVE_GO);
@@ -1108,6 +1145,105 @@ fn import_protects_the_draft_and_fills_an_empty_library() {
     assert_eq!((b.rows(), b.current.get()), (5, Some(0)));
 }
 
+/// 筆數多、有隱藏也有待修正，是說明最長的情況。
+fn wide_export(problem: Option<String>) -> Bar {
+    Bar::Export(Export {
+        indices: (0..120).collect(),
+        pending: 30,
+        problem,
+    })
+}
+
+#[test]
+fn exporting_everything_counts_hidden_phrases_and_skips_pending_ones() {
+    let b = sorted();
+    *b.disk.target.borrow_mut() = Some("句翎測試-不存在/全部".into());
+    b.pick(FILTER, "退款");
+    assert_eq!(b.rows(), 2);
+    b.click(EXPORT);
+    assert_eq!(
+        b.text(STATUS),
+        "你沒有勾選，要匯出全部 4 則話術和分類嗎？（包含左邊沒顯示的 2 則）不含星號。\n1 則「待修正」不會匯出。"
+    );
+    assert!(b.disk.exported.borrow().is_empty(), "確認前不匯出");
+    b.click(ASK_B);
+    assert_eq!(*b.bar.borrow(), Bar::Idle);
+    assert!(b.disk.exported.borrow().is_empty());
+    b.click(EXPORT);
+    b.click(ASK_A);
+    assert_eq!(
+        *b.disk.exported.borrow(),
+        [("句翎測試-不存在/全部.txt".into(), vec![0, 1, 2, 3])]
+    );
+    assert_eq!((b.text(STATUS).as_str(), b.rows()), ("✓ 已匯出 4 則", 2));
+    assert_eq!(b.disk.writes.get(), 0);
+}
+
+#[test]
+fn exporting_ticked_phrases_never_widens_to_the_rest() {
+    let b = sorted();
+    *b.disk.target.borrow_mut() = Some("句翎測試-不存在/勾選.txt".into());
+    b.tick(4);
+    b.click(EXPORT);
+    assert!(matches!(*b.bar.borrow(), Bar::Notice(_)), "只勾了待修正");
+    b.click(ASK_A);
+    b.tick(1);
+    b.tick(3);
+    b.click(EXPORT);
+    assert_eq!(
+        b.text(STATUS),
+        "只匯出勾選的 2 則話術和分類，不含星號。\n1 則「待修正」不會匯出。"
+    );
+    b.enter(SEARCH, "退款");
+    assert!(b.disk.exported.borrow().is_empty());
+    assert!(
+        matches!(*b.bar.borrow(), Bar::Done(_)),
+        "勾選變了要重新確認"
+    );
+    b.click(EXPORT);
+    b.click(ASK_A);
+    assert_eq!(b.disk.exported.borrow()[0].1, [1]);
+    assert_eq!(b.ticked(), [1], "匯出後勾選還在");
+}
+
+#[test]
+fn exporting_keeps_the_draft_and_retries_after_a_failure() {
+    let b = bench(samples());
+    b.enter(BODY, "寫到一半");
+    b.click(EXPORT);
+    assert!(b.text(STATUS).ends_with("還沒儲存的內容不會匯出。"));
+    b.click(ASK_A);
+    assert_eq!((b.bar.borrow().clone(), b.focused()), (Bar::Idle, EXPORT));
+    let taken = std::env::current_exe().unwrap().with_extension("txt");
+    std::fs::write(&taken, "原本的內容").unwrap();
+    *b.disk.target.borrow_mut() = Some(taken.clone());
+    b.click(EXPORT);
+    b.click(ASK_A);
+    assert!(b.text(STATUS).starts_with("已經有「"));
+    assert!(b.disk.exported.borrow().is_empty());
+    assert_eq!(std::fs::read_to_string(&taken).unwrap(), "原本的內容");
+    std::fs::remove_file(&taken).unwrap();
+    b.disk.fail.set(true);
+    b.click(ASK_A);
+    assert!(b.text(STATUS).contains("磁碟空間不足"));
+    b.disk.fail.set(false);
+    b.click(ASK_A);
+    assert_eq!(b.disk.exported.borrow()[0].1, [0, 1, 2, 3, 4]);
+    assert_eq!(b.text(BODY), "寫到一半");
+    assert!(b.dirty());
+    assert_eq!(b.stored(), samples());
+}
+
+#[test]
+fn an_empty_library_has_nothing_to_export() {
+    let b = bench(Vec::new());
+    b.enter(TITLE, "還沒存");
+    b.click(EXPORT);
+    assert!(matches!(*b.bar.borrow(), Bar::Notice(_)));
+    b.click(ASK_A);
+    assert_eq!(b.text(TITLE), "還沒存");
+}
+
 #[test]
 fn everything_works_from_the_keyboard() {
     let b = bench(samples());
@@ -1125,8 +1261,8 @@ fn everything_works_from_the_keyboard() {
     assert_eq!(
         seen,
         [
-            SEARCH, ADD, IMPORT, FILTER, CHECK_ALL, LIST, TITLE, BODY, CATEGORY, STAR, CODE, SAVE,
-            COPY, DELETE
+            SEARCH, ADD, IMPORT, EXPORT, FILTER, CHECK_ALL, LIST, TITLE, BODY, CATEGORY, STAR,
+            CODE, SAVE, COPY, DELETE
         ]
     );
     b.enter(SEARCH, "服務");
@@ -1235,6 +1371,10 @@ fn controls_never_overlap_or_leave_the_window() {
                     added: 120,
                     skipped: 30,
                 },
+                wide_export(None),
+                wide_export(Some(
+                    "沒有匯出成功：磁碟空間不足\n你的話術沒有變動。".into(),
+                )),
                 Bar::Failed("沒有儲存成功：檔案剛被其他程式改過\n你輸入的內容還在。".into()),
             ] {
                 b.set_bar(bar);
@@ -1250,6 +1390,7 @@ fn controls_never_overlap_or_leave_the_window() {
             for bar in [
                 Bar::Idle,
                 Bar::DeleteMany,
+                wide_export(None),
                 Bar::Failed("沒有整理成功：檔案剛被其他程式改過\n話術和勾選都還在。".into()),
             ] {
                 b.set_bar(bar);
@@ -1403,6 +1544,11 @@ fn write_snapshots() {
             skipped: 3,
         });
         shoot(&format!("{theme}-import"));
+        b.ask_export();
+        shoot(&format!("{theme}-export"));
+        b.resize(760, 580, 144);
+        shoot(&format!("{theme}-export-small-150"));
+        b.resize(960, 680, 96);
         b.draft(None);
         b.save();
         shoot(&format!("{theme}-missing"));
