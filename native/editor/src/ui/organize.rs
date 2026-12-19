@@ -416,7 +416,7 @@ impl App {
             .collect();
         let more = if indices.len() > 2 { "等，" } else { "，" };
         format!(
-            "要刪除{names}{more}共 {} 則話術嗎？刪除後無法復原。",
+            "要刪除{names}{more}共 {} 則話術嗎？刪除前會自動備份。",
             indices.len()
         )
     }

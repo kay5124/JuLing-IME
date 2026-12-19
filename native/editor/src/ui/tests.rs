@@ -507,7 +507,7 @@ fn delete_needs_confirmation_and_can_empty_the_library() {
     let b = bench(samples()[..2].to_vec());
     b.click(DELETE);
     assert_eq!((b.focused(), b.stored().len()), (ASK_B, 2));
-    assert!(b.text(STATUS).contains("請稍候"));
+    assert_eq!(b.text(STATUS), "要刪除「請稍候」嗎？刪除前會自動備份。");
     b.click(ASK_B);
     assert_eq!(b.stored().len(), 2);
     b.click(DELETE);
@@ -814,10 +814,9 @@ fn ticking_rows_moves_stars_and_deletes_only_those() {
     b.press_list(2, 20);
     b.click(DELETE_MANY);
     assert_eq!((b.focused(), b.stored().len()), (ASK_B, 5));
-    let question = b.text(STATUS);
-    assert!(
-        question.contains("共 2 則") && question.contains("請稍候"),
-        "{question}"
+    assert_eq!(
+        b.text(STATUS),
+        "要刪除「請稍候」「服務時間」，共 2 則話術嗎？刪除前會自動備份。"
     );
     b.click(ASK_B);
     assert_eq!((b.stored().len(), b.ticked()), (5, vec![0, 2]));
