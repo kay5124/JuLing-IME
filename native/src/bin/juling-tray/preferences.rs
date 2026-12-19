@@ -10,15 +10,17 @@ pub enum Preference {
     MixedInput,
     Prediction,
     Horizontal,
+    Memory,
 }
 
-pub const ALL: [Preference; 6] = [
+pub const ALL: [Preference; 7] = [
     Preference::Simplified,
     Preference::FullWidth,
     Preference::AutoSelect,
     Preference::MixedInput,
     Preference::Prediction,
     Preference::Horizontal,
+    Preference::Memory,
 ];
 
 /// 選單開啟當下的值；讀不到時是 `None`，不能切換，以免蓋掉原檔。
@@ -40,6 +42,7 @@ impl Preference {
             Self::MixedInput => "中英混打",
             Self::Prediction => "即時預測",
             Self::Horizontal => "橫排候選",
+            Self::Memory => "選字記憶",
         }
     }
 
@@ -51,6 +54,7 @@ impl Preference {
             Self::MixedInput => 'M',
             Self::Prediction => 'P',
             Self::Horizontal => 'H',
+            Self::Memory => 'E',
         }
     }
 
@@ -62,6 +66,7 @@ impl Preference {
             Self::MixedInput => (engine::read_mixed_input, engine::save_mixed_input),
             Self::Prediction => (engine::read_prediction, engine::save_prediction),
             Self::Horizontal => (engine::read_horizontal, engine::save_horizontal),
+            Self::Memory => (engine::read_memory, engine::save_memory),
         }
     }
 
@@ -121,7 +126,7 @@ pub mod tests {
         running.refresh_mode();
         assert!(running.simplified() && running.full_width() && !running.auto_select());
         assert!(!running.mixed_input() && !running.prediction());
-        assert!(running.horizontal());
+        assert!(running.horizontal() && !running.memory_enabled());
         let mut second = engine::Engine::new(dir.to_owned());
         assert!(second.horizontal());
         second.toggle_horizontal();
@@ -134,7 +139,7 @@ pub mod tests {
         }
         running.refresh_mode();
         assert!(!running.simplified() && !running.full_width() && running.auto_select());
-        assert!(!running.horizontal());
+        assert!(!running.horizontal() && running.memory_enabled());
         assert!(running.mixed_input() && running.prediction());
     }
 
@@ -146,7 +151,10 @@ pub mod tests {
         std::fs::write(folder.0.join("mixed-input.txt"), "?").unwrap();
         std::fs::write(folder.0.join("prediction.txt"), "?").unwrap();
         std::fs::write(folder.0.join("horizontal.txt"), "?").unwrap();
+        std::fs::write(folder.0.join("selection-memory.txt"), "?").unwrap();
         let shown = read(Some(&folder.0));
+        assert_eq!(shown[6], (Preference::Memory, None));
+        assert!(Preference::Memory.save(&folder.0, false).is_err());
         assert_eq!(shown[3], (Preference::MixedInput, None));
         assert_eq!(shown[4], (Preference::Prediction, None));
         assert_eq!(shown[5], (Preference::Horizontal, None));

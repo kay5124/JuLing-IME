@@ -9,11 +9,31 @@ use windows::Win32::{
 /// BTN_MENU 只有左鍵會由系統展開；BTN_BUTTON 左右鍵都會送進 OnClick。
 const STYLE: u32 = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY;
 
+const CLEAR_QUESTION: PCWSTR =
+    w!("要清除選字記憶嗎？\n\n句翎記住的選字會全部刪除，無法復原。\n話術庫和其他設定不會變動。");
+const CLEAR_FAILED: PCWSTR = w!("選字記憶沒有清除成功，請稍後再試一次。");
+const CLEAR_UNASKED: &str =
+    "無法顯示確認視窗，選字記憶沒有清除。\n請改從工作列的橘色「句」圖示清除。";
+const MEMORY_FAILED: &str = "無法儲存「選字記憶」，設定沒有變更。";
+
+type Ask = fn(PCWSTR, MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT;
+
+fn ask(text: PCWSTR, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    unsafe {
+        let focus = GetFocus();
+        let owner = (!focus.is_invalid()).then(|| GetAncestor(focus, GA_ROOT));
+        let style = style | MB_TASKMODAL | MB_SETFOREGROUND;
+        MessageBoxW(owner, text, w!("句翎注音"), style)
+    }
+}
+
 #[implement(ITfLangBarItemButton, ITfSource)]
 pub struct Menu {
     _life: Lifetime,
     state: Rc<State>,
+    /// 選單或確認視窗開著；兩者都會處理訊息，期間不能再開一個。
     tracking: std::cell::Cell<bool>,
+    ask: Ask,
 }
 
 impl Menu {
@@ -22,7 +42,43 @@ impl Menu {
             _life: Lifetime::new(),
             state,
             tracking: std::cell::Cell::new(false),
+            ask,
         }
+    }
+
+    fn change_memory(
+        &self,
+        save: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        self.state
+            .engine
+            .try_borrow_mut()
+            .map_err(|_| std::io::ErrorKind::ResourceBusy)?
+            .change_memory(save)
+    }
+
+    fn toggle_memory(&self) -> Result<()> {
+        let enabled = !self.status()?.memory;
+        if self
+            .change_memory(|dir| juling_engine::save_memory(dir, enabled))
+            .is_err()
+        {
+            self.state.popup.show(MEMORY_FAILED, None);
+        }
+        Ok(())
+    }
+
+    /// 確認視窗開著時不能借用引擎。回傳需要改用候選窗顯示的說明。
+    fn clear_memory(&self) -> Option<&'static str> {
+        if self.tracking.replace(true) {
+            return None;
+        }
+        let answer = (self.ask)(CLEAR_QUESTION, MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING);
+        if answer == IDYES && self.change_memory(juling_engine::clear_memory).is_err() {
+            (self.ask)(CLEAR_FAILED, MB_OK | MB_ICONERROR);
+        }
+        self.tracking.set(false);
+        (answer.0 == 0).then_some(CLEAR_UNASKED)
     }
 
     fn status(&self) -> Result<Status> {
@@ -38,6 +94,7 @@ impl Menu {
             mixed: engine.mixed_input(),
             prediction: engine.prediction(),
             horizontal: engine.horizontal(),
+            memory: engine.memory_enabled(),
             english: self.state.english.get(),
             width: engine.width_label(),
             version: engine.version().to_owned(),
@@ -49,6 +106,7 @@ struct Status {
     mixed: bool,
     prediction: bool,
     horizontal: bool,
+    memory: bool,
     simple: bool,
     auto: bool,
     english: bool,
@@ -74,11 +132,14 @@ impl Status {
             (8, checked(self.mixed), "中英混打"),
             (9, checked(self.prediction), "即時預測　Tab"),
             (10, checked(self.horizontal), "橫排候選"),
+            (11, checked(self.memory), "選字記憶"),
             (3, checked(self.english), "英文輸入　Shift"),
             (0, TF_LBMENUF_SEPARATOR, ""),
             (2, 0, "編輯話術庫…　Ctrl+Shift+;"),
             (6, 0, version.as_str()),
             (7, 0, "檢查更新…"),
+            (0, TF_LBMENUF_SEPARATOR, ""),
+            (12, 0, "清除選字記憶…"),
         ]
         .map(|(id, flags, text)| Item {
             id,
@@ -266,6 +327,12 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
             8 => self.state.change(juling_engine::Engine::toggle_mixed_input),
             9 => self.state.change(juling_engine::Engine::toggle_prediction),
             10 => self.state.change(juling_engine::Engine::toggle_horizontal),
+            11 => self.toggle_memory()?,
+            12 => {
+                if let Some(text) = self.clear_memory() {
+                    self.state.popup.show(text, None);
+                }
+            }
             3 => {
                 self.state.reset();
                 self.state.change_language();
@@ -363,6 +430,7 @@ mod tests {
             mixed: on,
             prediction: !on,
             horizontal: on,
+            memory: !on,
             simple: on,
             auto: !on,
             english: on,
@@ -412,19 +480,135 @@ mod tests {
             assert_eq!(entries, *recorded.borrow());
 
             let ids: Vec<_> = entries.iter().map(|entry| entry.0).collect();
-            assert_eq!(ids, [1, 5, 4, 8, 9, 10, 3, 0, 2, 6, 7]);
+            assert_eq!(ids, [1, 5, 4, 8, 9, 10, 11, 3, 0, 2, 6, 7, 0, 12]);
             let checked: Vec<_> = entries
                 .iter()
                 .filter(|entry| entry.1 == TF_LBMENUF_CHECKED)
                 .map(|entry| entry.0)
                 .collect();
-            assert_eq!(checked, if on { vec![1, 8, 10, 3] } else { vec![4, 9] });
+            let expected = if on {
+                vec![1, 8, 10, 3]
+            } else {
+                vec![4, 9, 11]
+            };
+            assert_eq!(checked, expected);
             assert!(entries[1].2.contains(status(on).width));
             assert_eq!(entries[5].2, "橫排候選");
-            assert_eq!(entries[7].1, TF_LBMENUF_SEPARATOR);
-            assert!(entries[9].2.ends_with("0.6.9"));
+            assert_eq!(entries[6].2, "選字記憶");
+            assert_eq!(entries[8].1, TF_LBMENUF_SEPARATOR);
+            assert!(entries[10].2.ends_with("0.6.9"));
+            assert_eq!(entries[12].1, TF_LBMENUF_SEPARATOR);
+            assert_eq!(entries[13].2, "清除選字記憶…");
         }
         Ok(())
+    }
+
+    thread_local! {
+        static ANSWER: std::cell::Cell<MESSAGEBOX_RESULT> = const { std::cell::Cell::new(IDNO) };
+        static ASKED: RefCell<Vec<(String, MESSAGEBOX_STYLE)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// 代替真正的確認視窗，只記錄內容。
+    fn answer(text: PCWSTR, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+        let text = unsafe { text.to_string() }.unwrap();
+        ASKED.with_borrow_mut(|asked| asked.push((text, style)));
+        ANSWER.get()
+    }
+
+    struct Folder(std::path::PathBuf);
+
+    impl Folder {
+        fn new(test: &str) -> Self {
+            let name = format!("juling-menu-{}-{test}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn file(&self) -> std::path::PathBuf {
+            self.0.join("selection-memory.txt")
+        }
+
+        fn menu(&self) -> Menu {
+            let state = crate::service::Tip::test_state();
+            let runtime = crate::bridge::Runtime::new(self.0.clone());
+            state.engine.replace(runtime);
+            let mut menu = Menu::new(state);
+            menu.ask = answer;
+            menu
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn memory_switch_is_saved_and_rereads_changes_from_the_other_menu() {
+        let folder = Folder::new("switch");
+        let menu = folder.menu();
+        assert!(menu.status().unwrap().memory);
+        menu.toggle_memory().unwrap();
+        assert!(!juling_engine::read_memory(&folder.0).unwrap());
+        assert!(!menu.status().unwrap().memory);
+        juling_engine::save_memory(&folder.0, true).unwrap();
+        assert!(menu.status().unwrap().memory);
+        std::fs::write(folder.file(), "?").unwrap();
+        assert!(menu
+            .change_memory(|dir| juling_engine::save_memory(dir, false))
+            .is_err());
+        assert_eq!(std::fs::read_to_string(folder.file()).unwrap(), "?");
+    }
+
+    #[test]
+    fn memory_is_cleared_only_after_an_explicit_yes() {
+        let folder = Folder::new("clear");
+        let saved = "off\t3\nabcd\t中文\n";
+        std::fs::write(folder.file(), saved).unwrap();
+        std::fs::write(folder.0.join("phrases.txt"), "hi|測試|內容").unwrap();
+        let menu = folder.menu();
+        let read = || std::fs::read_to_string(folder.file()).unwrap();
+        for (reply, text) in [
+            (IDNO, None),
+            (IDCANCEL, None),
+            (MESSAGEBOX_RESULT(0), Some(CLEAR_UNASKED)),
+        ] {
+            ANSWER.set(reply);
+            assert_eq!(menu.clear_memory(), text);
+            assert_eq!(read(), saved);
+        }
+        let asked = ASKED.take();
+        assert_eq!(asked.len(), 3);
+        for (text, style) in asked {
+            assert!(text.contains("話術庫和其他設定不會變動"));
+            assert!(style.contains(MB_YESNO | MB_DEFBUTTON2));
+        }
+        ANSWER.set(IDYES);
+        assert_eq!(menu.clear_memory(), None);
+        assert_eq!(ASKED.take().len(), 1);
+        assert_eq!(read(), "off\t4\n");
+        let phrases = std::fs::read_to_string(folder.0.join("phrases.txt"));
+        assert_eq!(phrases.unwrap(), "hi|測試|內容");
+    }
+
+    #[test]
+    fn a_failed_clear_is_reported_and_dialogs_do_not_overlap() {
+        let folder = Folder::new("failed");
+        // 用資料夾佔住檔名，讓清除一定失敗。
+        std::fs::create_dir(folder.file()).unwrap();
+        let menu = folder.menu();
+        ANSWER.set(IDYES);
+        menu.tracking.set(true);
+        assert_eq!(menu.clear_memory(), None);
+        assert!(ASKED.take().is_empty());
+        menu.tracking.set(false);
+        assert_eq!(menu.clear_memory(), None);
+        let asked = ASKED.take();
+        assert_eq!(asked.len(), 2);
+        assert!(asked[1].0.contains("沒有清除成功"));
+        assert!(!menu.tracking.get());
     }
 
     #[test]
