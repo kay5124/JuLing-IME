@@ -9,6 +9,7 @@ const ENTER: u16 = 0x0D;
 const TAB: u16 = 0x09;
 const ESC: u16 = 0x1B;
 const BACKSPACE: u16 = 0x08;
+const UP: u16 = 0x26;
 const DOWN: u16 = 0x28;
 const LEFT: u16 = 0x25;
 const RIGHT: u16 = 0x27;
@@ -432,7 +433,7 @@ fn mixes_ascii_and_bopomofo_until_enter_and_edits_the_ascii_segment() {
 }
 
 #[test]
-fn prediction_requires_tab_and_adopts_only_the_suffix() {
+fn partial_prediction_adopts_only_the_suffix() {
     let dir = DataDir::new();
     let mut engine = dir.engine();
     type_keys(&mut engine, "5j/ e");
@@ -443,7 +444,7 @@ fn prediction_requires_tab_and_adopts_only_the_suffix() {
     assert!(engine.inline_popup().is_empty());
     key(&mut engine, BACKSPACE);
     type_keys(&mut engine, "e");
-    assert!(engine.inline_popup().starts_with('⇥'));
+    assert!(suggestions(&engine).iter().any(|item| item == "國"));
     key(&mut engine, TAB);
     assert!(engine
         .inline_popup()
@@ -475,7 +476,122 @@ fn prediction_requires_tab_and_adopts_only_the_suffix() {
     key(&mut engine, TAB);
     type_keys(&mut engine, "ji6");
     assert_preedit(&engine, "中國", 2, 2);
+    assert!(engine.inline_popup().contains("⇥ 中國大陸"));
+}
+
+fn suggestions(engine: &Engine) -> Vec<String> {
+    let items: Vec<_> = engine
+        .inline_popup()
+        .lines()
+        .map(|line| line.strip_prefix("⇥ ").unwrap().to_owned())
+        .collect();
+    assert!((1..=9).contains(&items.len()));
+    for (i, item) in items.iter().enumerate() {
+        assert!(!items[..i].contains(item));
+    }
+    items
+}
+
+#[test]
+fn completed_readings_offer_replacements_and_continuations_without_committing() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "su3cl3");
+    assert_preedit(&engine, "你好", 2, 2);
+    let items = suggestions(&engine);
+    assert!(items.iter().any(|item| item == "妳好"));
+    assert!(items.iter().any(|item| item == "你好嗎"));
+    assert!(!items.iter().any(|item| item == "你好"));
+    key(&mut engine, UP);
+    assert!(engine.inline_popup().starts_with("▶ 1. "));
+    key(&mut engine, RIGHT);
+    assert_eq!(key(&mut engine, ENTER), None);
+    assert_eq!(engine.view(), items[1]);
     assert!(engine.inline_popup().is_empty());
+    assert_eq!(key(&mut engine, ENTER).as_ref(), Some(&items[1]));
+
+    type_keys(&mut engine, "su3cl3");
+    key(&mut engine, TAB);
+    select_popup_text(&mut engine, "你好嗎");
+    assert_preedit(&engine, "你好嗎", 3, 3);
+    key(&mut engine, DOWN);
+    assert_preedit(&engine, "你好嗎", 2, 3);
+    key(&mut engine, ESC);
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("你好嗎"));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn completed_predictions_respect_cursor_cancel_and_typing() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "5j/ eji6");
+    let items = suggestions(&engine);
+    assert!(items.iter().any(|item| item == "中國大陸"));
+    key(&mut engine, LEFT);
+    assert_preedit(&engine, "中國", 1, 1);
+    assert!(engine.inline_popup().is_empty());
+    assert!(!engine.wants(UP, false, false));
+    key(&mut engine, RIGHT);
+    assert_eq!(suggestions(&engine), items);
+    key(&mut engine, UP);
+    key(&mut engine, DOWN);
+    key(&mut engine, ESC);
+    assert_preedit(&engine, "中國", 2, 2);
+    assert!(engine.inline_popup().is_empty());
+    type_keys(&mut engine, "su3cl3");
+    key(&mut engine, TAB);
+    type_keys(&mut engine, "ji3");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("中國你好我"));
+}
+
+#[test]
+fn completed_prediction_keys_follow_the_current_input_and_setting() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "su3cl3");
+    let mask: Vec<_> = (0..1024)
+        .map(|k| engine.wants(k & 255, k & 256 != 0, k & 512 != 0))
+        .collect();
+    for vk in [UP, TAB] {
+        assert!(mask[usize::from(vk)]);
+        assert!(!mask[usize::from(vk) + 256]);
+    }
+    key(&mut engine, TAB);
+    engine.toggle_prediction();
+    assert!(engine.inline_popup().is_empty());
+    assert!(!engine.wants(UP, false, false));
+    assert!(!engine.wants(TAB, false, false));
+    engine.toggle_prediction();
+    assert!(suggestions(&engine).iter().any(|item| item == "你好嗎"));
+    key(&mut engine, BACKSPACE);
+    assert_preedit(&engine, "你", 1, 1);
+    assert!(suggestions(&engine).iter().any(|item| item == "妳"));
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("你"));
+}
+
+#[test]
+fn predictions_only_replace_unfixed_chinese_at_the_end() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "su3");
+    key(&mut engine, DOWN);
+    select_popup_text(&mut engine, "妳");
+    assert!(engine.inline_popup().is_empty());
+    type_keys(&mut engine, "cl3");
+    assert!(!engine.inline_popup().contains("你好"));
+    key(&mut engine, 16);
+    type_keys(&mut engine, "ok");
+    assert!(engine.inline_popup().is_empty());
+    key(&mut engine, 16);
+    type_keys(&mut engine, "su3cl3");
+    key(&mut engine, TAB);
+    select_popup_text(&mut engine, "妳好");
+    assert_preedit(&engine, "妳好ok妳好", 6, 6);
+    type_keys(&mut engine, "su3cl3");
+    key(&mut engine, UP);
+    select_popup_text(&mut engine, "你好嗎");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("妳好ok妳好你好嗎"));
 }
 
 #[test]

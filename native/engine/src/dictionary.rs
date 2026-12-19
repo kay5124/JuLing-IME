@@ -1,5 +1,7 @@
 use std::cmp::Ordering;
 
+use crate::candidates::PAGE_SIZE;
+
 struct Index {
     offsets: &'static [u8],
     data: &'static [u8],
@@ -45,7 +47,52 @@ const PREDICTIONS: Index = Index {
     data: include_bytes!(concat!(env!("OUT_DIR"), "/predictions.data")),
 };
 
-pub fn predict(prefix: &str, pending: &str) -> Vec<(&'static str, Vec<[u8; 2]>)> {
+#[derive(Clone, Copy)]
+pub struct Prediction {
+    pub text: &'static str,
+    pub replace: usize,
+    pub append: &'static [[u8; 2]],
+}
+
+fn indexed_predictions(key: &str) -> impl Iterator<Item = (&'static str, &'static [[u8; 2]])> {
+    let mut tokens = PREDICTIONS
+        .get(key.as_bytes())
+        .unwrap_or_default()
+        .split_ascii_whitespace();
+    std::iter::from_fn(move || Some((tokens.next()?, tokens.next()?.as_bytes().as_chunks::<2>().0)))
+}
+
+pub fn completed(text: &str, keys: &[[u8; 2]]) -> Vec<Prediction> {
+    let mut seen = std::collections::HashSet::new();
+    let mut alternatives = words(keys.as_flattened())
+        .filter(|&(word, _)| {
+            word != text
+                && word.chars().count() == keys.len()
+                && !word.contains(|c: char| c.is_ascii())
+                && seen.insert(word)
+        })
+        .map(|(word, _)| Prediction {
+            text: word,
+            replace: keys.len(),
+            append: &[],
+        });
+    let continuations = indexed_predictions(&format!("{text}:")).filter_map(|(word, sounds)| {
+        Some(Prediction {
+            text: word,
+            replace: keys.len(),
+            append: sounds.strip_prefix(keys)?,
+        })
+    });
+    let mut items: Vec<_> = alternatives.by_ref().take(3).collect();
+    items.extend(
+        continuations
+            .chain(alternatives)
+            .take(PAGE_SIZE - items.len()),
+    );
+    items
+}
+
+pub fn predict(prefix: &str, pending: &str) -> Vec<Prediction> {
     let mut matches = Vec::new();
     if pending.is_empty() {
         return matches;
@@ -58,21 +105,14 @@ pub fn predict(prefix: &str, pending: &str) -> Vec<(&'static str, Vec<[u8; 2]>)>
         .collect();
     for start in offsets.into_iter().rev().chain([prefix.len()]) {
         let key = format!("{}:{pending}", &prefix[start..]);
-        let Some(row) = PREDICTIONS.get(key.as_bytes()) else {
-            continue;
-        };
-        let mut words = row.split_ascii_whitespace();
-        while let (Some(word), Some(sound)) = (words.next(), words.next()) {
-            if !matches.iter().any(|(w, _)| *w == word) {
-                let keys = sound
-                    .as_bytes()
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|pair| [pair[0], pair[1]])
-                    .collect();
-                matches.push((word, keys));
-                if matches.len() == 9 {
+        for (word, keys) in indexed_predictions(&key) {
+            if !matches.iter().any(|item: &Prediction| item.text == word) {
+                matches.push(Prediction {
+                    text: word,
+                    replace: 0,
+                    append: keys,
+                });
+                if matches.len() == PAGE_SIZE {
                     return matches;
                 }
             }
@@ -137,14 +177,20 @@ mod tests {
     #[test]
     fn predictions_use_the_longest_local_context_and_keep_readings() {
         let items = predict("🙂我在中", "ㄍ");
-        assert!(items.iter().any(|(text, _)| *text == "國"));
+        assert!(items.iter().any(|item| item.text == "國"));
         assert!(!predict("", "ㄓ").is_empty());
         assert!(predict("中", "").is_empty());
         assert!(items.len() <= 9);
-        for (text, keys) in items {
-            assert_eq!(text.chars().count(), keys.len());
-            assert!(words(keys.as_flattened()).any(|(word, _)| word == text));
+        for item in items {
+            assert_eq!(item.text.chars().count(), item.append.len());
+            assert!(words(item.append.as_flattened()).any(|(word, _)| word == item.text));
         }
+    }
+
+    #[test]
+    fn duplicate_homophones_only_occupy_one_slot() {
+        let choices = completed("平城", b"EM=M".as_chunks::<2>().0);
+        assert_eq!(choices.iter().filter(|item| item.text == "平成").count(), 1);
     }
 
     #[test]
