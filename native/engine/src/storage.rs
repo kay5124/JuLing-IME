@@ -167,7 +167,20 @@ fn publish_new(temp: &Path, dest: &Path) -> io::Result<()> {
     fs::hard_link(temp, dest)
 }
 
-pub fn replace_phrases(dir: &Path, previous: &str, next: &str) -> Result<(), String> {
+fn backup_phrases(dir: &Path, original: &str) -> io::Result<()> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let name = format!("phrases-recovery-{stamp}.txt");
+    write_new(dir, &name, original, false)?;
+    if read_file(&dir.join(name))? != original {
+        return Err(io::Error::other("備份內容與原檔不符"));
+    }
+    Ok(())
+}
+
+pub fn replace_phrases(dir: &Path, previous: &str, next: &str, backup: bool) -> Result<(), String> {
     if next.len() as u64 > PHRASE_LIMIT {
         return Err("話術庫超過 1 MB，請縮短內容後再儲存。".into());
     }
@@ -185,6 +198,10 @@ pub fn replace_phrases(dir: &Path, previous: &str, next: &str) -> Result<(), Str
         read_file(&dir.join("phrases.txt")).map_err(|_| "無法確認原檔，請重新開啟話術庫。")?;
     if current != previous {
         return Err("其他視窗已修改話術。請先保留編輯中的內容，再重新開啟話術庫。".into());
+    }
+    if backup {
+        backup_phrases(dir, previous)
+            .map_err(|_| "無法備份，原檔未變更。請確認磁碟空間與資料夾權限。")?;
     }
     write_new(dir, "phrases.txt", next, true)
         .map_err(|_| "儲存失敗，原檔未變更。請確認磁碟空間與資料夾權限。".into())

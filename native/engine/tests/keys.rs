@@ -400,7 +400,9 @@ fn editor_rejects_invalid_or_stale_writes() {
         editor.entries()
     );
     fs::write(&path, "損壞的原始內容").unwrap();
-    assert!(Library::open_at(dir.0.clone()).is_err());
+    let broken = Library::open_at(dir.0.clone()).unwrap();
+    assert!(broken.entries()[0].code.is_empty());
+    assert_eq!(broken.entries()[0].text, "損壞的原始內容");
     assert!(editor.delete(0).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "損壞的原始內容");
 }
@@ -488,6 +490,59 @@ fn editor_locks_and_codes_survive_multiple_pages() {
     type_keys(&mut engine, ";;");
     assert!(engine.view().contains("Enter 填入"));
     assert_eq!(key(&mut engine, b'1' as u16).as_deref(), Some("回覆"));
+}
+
+#[test]
+fn mixed_library_repairs_one_row_at_a_time_and_backs_up_original() {
+    use juling_engine::library::Library;
+    let dir = DataDir::new();
+    let path = dir.0.join("phrases.txt");
+    let original = "\u{feff}# 註解\r\nhi|原本|第一筆\r\n HI |第二|第二筆\\n新行\r\n沒有分隔符\nok||缺標題\nok|正常|最後一筆";
+    fs::write(&path, original).unwrap();
+    let mut editor = Library::open_at(dir.0.clone()).unwrap();
+    assert_eq!(editor.entries().len(), 5);
+    assert!(editor.entries()[1..4].iter().all(|e| e.code.is_empty()));
+    assert_eq!(editor.entries()[1].text, "第二筆\n新行");
+    assert_eq!(editor.entries()[2].text, "沒有分隔符");
+    assert_eq!(editor.entries()[4].code, "ok");
+    let mut engine = dir.engine();
+    type_keys(&mut engine, ";;hi");
+    assert!(!engine.view().contains("第二"));
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("第一筆"));
+    type_keys(&mut engine, ";;ok");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("最後一筆"));
+    assert!(editor.delete(0).is_err());
+    let mut first = editor.entries()[0].clone();
+    first.code = "changed".into();
+    assert!(editor.save(Some(0), first).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    let backups = || {
+        fs::read_dir(&dir.0)
+            .unwrap()
+            .flatten()
+            .filter(|f| {
+                f.file_name()
+                    .to_string_lossy()
+                    .starts_with("phrases-recovery-")
+            })
+            .map(|f| fs::read_to_string(f.path()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert!(backups().is_empty());
+    editor.save(Some(1), editor.entries()[1].clone()).unwrap();
+    assert_eq!(backups(), [original]);
+    assert_eq!(editor.entries()[1].code, "qa");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        original.replace(" HI ", "qa")
+    );
+    type_keys(&mut engine, ";;qa");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("第二筆\n新行"));
+    editor.delete(2).unwrap();
+    assert_eq!(backups(), [original]);
+    assert!(Library::open_at(dir.0.clone()).unwrap().entries()[2]
+        .code
+        .is_empty());
 }
 
 #[test]

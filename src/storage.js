@@ -58,18 +58,21 @@ function readPhrases() {
   const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
   const entries = [];
   const used = new Set();
+  let firstProblem = 0;
   lines.forEach((line, index) => {
     if (!line.trim() || line.trim()[0] === "#") return;
     const parts = line.split("|");
     const code = parts.shift().trim().toLowerCase();
     const title = (parts.shift() || "").trim();
     const text = parts.join("|").replace(/\\n/g, "\n");
-    if (!/^[a-z_-]+$/.test(code) || !title || !text.trim() || used.has(code)) {
-      throw new Error("話術庫第 " + (index + 1) + " 行格式錯誤或代碼重複");
+    if (!/^[a-z_-]+$/.test(code) || !title || !text.trim() || /[\0\r]/.test(line) || used.has(code)) {
+      if (!firstProblem) firstProblem = index + 1;
+      return;
     }
     used.add(code);
     entries.push({code, title, text});
   });
+  if (!entries.length && firstProblem) throw new Error("第 " + firstProblem + " 行待修正，請開啟「句翎話術庫」。");
   if (!entries.length) throw new Error("還沒有話術，請從「句翎話術庫」新增。");
   return entries;
 }

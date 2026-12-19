@@ -451,6 +451,26 @@ fn an_unreadable_file_is_never_written() {
 }
 
 #[test]
+fn pending_reply_opens_with_a_fresh_code_and_saves_without_retyping() {
+    let b = bench(vec![
+        entry("hi", "原本", "第一筆"),
+        entry("", "第二", "第二筆"),
+    ]);
+    assert!(b.text(HEADING).contains("待修正"));
+    assert!(b.text(STATUS).contains("備份"));
+    assert_eq!(b.text(TITLE), "第二");
+    assert!(!b.text(CODE).is_empty());
+    assert!(!b.dirty());
+    b.enter(SEARCH, "待修正");
+    assert_eq!(b.rows(), 1);
+    b.click(SAVE);
+    assert_eq!(b.disk.writes.get(), 1);
+    assert_eq!(b.stored()[0].code, "hi");
+    assert!(!b.stored()[1].code.is_empty());
+    assert_eq!(b.text(HEADING), "修改話術");
+}
+
+#[test]
 fn real_library_round_trip_from_controls_to_ime() {
     let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!(

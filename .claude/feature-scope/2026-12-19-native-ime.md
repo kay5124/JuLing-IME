@@ -5,6 +5,7 @@
 
 ## 需求與驗收
 ### v0.5.0 句翎設定與檢查更新
+- [x] 舊話術檔混有錯行或重複代碼時，僅第一筆有效代碼可用。編輯器標示待修正，自動建議新代碼，首次寫入前備份完整原始檔，未修正內容不得意外啟用。
 - [x] 全半形只作用於中文標點，預設半形。選單、一般頁、Shift + 空白鍵共用個人 width.txt，在啟用或取得焦點時讀回，畫面標出目前狀態。Model 增加 full_width: bool 與 save_full_width: fn(bool) -> Result<(), String>。
 - [ ] Windows 輸入法選單、開始功能表可開啟設定。一般與選字使用原有 mode.txt、autoselect.txt，各開關即時儲存。話術庫沿用原編輯器。診斷僅列仍使用較早版句翎或小麥的程式名稱及版本，絕不關閉程式。關於與更新可手動檢查並沿用下載驗簽及確認。
 - [ ] 設定視窗在 native/editor/src/settings.rs 及同名子目錄實作。入口為 pub fn run(model: Model)，同模組定義 pub struct Model，全部欄位 pub，分別為 simplified: bool、auto_select: bool、version: String、source_version: Option<String>、save_simplified: fn(bool) -> Result<(), String>、save_auto_select: fn(bool) -> Result<(), String>、open_library: fn() -> Result<(), String>、diagnose: fn() -> Result<String, String>、check_update: fn() -> Result<String, String>。version 不含 v 前綴，source_version 為呼叫此視窗的輸入法版本（從開始功能表開啟為 None）。耗時操作另開執行緒，更新檢查自身會顯示安裝確認。

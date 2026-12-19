@@ -7,6 +7,7 @@ use std::{
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
+    /// 從檔案讀回時，空代碼代表待修正，不能用於輸入。
     pub code: String,
     pub title: String,
     pub text: String,
@@ -15,6 +16,7 @@ pub struct Entry {
 struct Document {
     entries: Vec<Entry>,
     lines: Vec<Range<usize>>,
+    first_problem: Option<usize>,
 }
 
 pub struct ImportPlan {
@@ -28,8 +30,9 @@ fn parse(raw: &str) -> Result<Document, String> {
     parse_lines(raw, false)
 }
 
-fn parse_lines(raw: &str, allow_repeated_codes: bool) -> Result<Document, String> {
+fn parse_lines(raw: &str, importing: bool) -> Result<Document, String> {
     let mut codes = HashSet::new();
+    let mut first_problem = None;
     let mut entries = Vec::new();
     let mut lines = Vec::new();
     let body = raw.trim_start_matches('\u{feff}');
@@ -45,37 +48,57 @@ fn parse_lines(raw: &str, allow_repeated_codes: bool) -> Result<Document, String
         let mut parts = line.splitn(3, '|');
         let code = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
         let title = parts.next().unwrap_or_default().trim();
-        let text = parts.next().unwrap_or_default();
+        let body = parts.next();
+        let text = body.unwrap_or_default().replace("\\n", "\n");
         if code.is_empty()
             || !code.bytes().all(is_code_key)
-            || (!allow_repeated_codes && !codes.insert(code.clone()))
             || title.is_empty()
             || text.trim().is_empty()
             || line.contains(['\0', '\r'])
+            || (!importing && !codes.insert(code.clone()))
         {
-            if allow_repeated_codes {
+            if importing {
                 return Err(format!(
                     "匯入檔第 {} 行無法辨識。請選擇句翎的話術檔，原有話術不會變動。",
                     index + 1
                 ));
             }
-            return Err(format!(
-                "話術庫第 {} 行格式錯誤或代碼重複。請先修正原檔，現有資料已保留。",
-                index + 1
-            ));
+            first_problem.get_or_insert(index + 1);
+            let (title, text) = if body.is_some() {
+                (title.replace(['\0', '\r'], "�"), text)
+            } else {
+                (String::new(), line.to_owned())
+            };
+            entries.push(Entry {
+                code: String::new(),
+                title,
+                text: text.replace('\0', "�").replace('\r', "\n"),
+            });
+        } else {
+            entries.push(Entry {
+                code,
+                title: title.to_owned(),
+                text,
+            });
         }
         lines.push(range);
-        entries.push(Entry {
-            code,
-            title: title.to_owned(),
-            text: text.replace("\\n", "\n"),
-        });
     }
-    Ok(Document { entries, lines })
+    Ok(Document {
+        entries,
+        lines,
+        first_problem,
+    })
 }
 
 pub(crate) fn entries_from(raw: &str) -> Result<Vec<Entry>, String> {
-    Ok(parse(raw)?.entries)
+    let mut doc = parse(raw)?;
+    doc.entries.retain(|entry| !entry.code.is_empty());
+    if doc.entries.is_empty() {
+        if let Some(line) = doc.first_problem {
+            return Err(format!("第 {line} 行待修正，請開啟「句翎話術庫」。"));
+        }
+    }
+    Ok(doc.entries)
 }
 
 pub fn user_dir() -> Option<PathBuf> {
@@ -89,6 +112,7 @@ pub struct Library {
     dir: PathBuf,
     raw: String,
     document: Document,
+    backup_needed: bool,
 }
 
 impl Library {
@@ -100,9 +124,14 @@ impl Library {
         let path = dir.join("phrases.txt");
         let raw = storage::read_phrases(&dir)
             .map_err(|e| format!("無法開啟話術庫。{e}\n{}", path.display()))?;
-        let document = parse(&raw)
-            .map_err(|e| format!("{e}\n請用記事本檢查以下檔案：\n{}", path.display()))?;
-        Ok(Self { dir, raw, document })
+        let document = parse(&raw)?;
+        let backup_needed = document.first_problem.is_some();
+        Ok(Self {
+            dir,
+            raw,
+            document,
+            backup_needed,
+        })
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -208,7 +237,12 @@ impl Library {
         );
         let saved = if let Some(i) = index {
             let range = self.range(i)?;
-            let end = range.start + self.raw[range.clone()].trim_end_matches(['\r', '\n']).len();
+            if self.entries()[i].code != entry.code {
+                self.check_release(i)?;
+            }
+            let original = &self.raw[range.clone()];
+            let original = original.strip_suffix('\n').unwrap_or(original);
+            let end = range.start + original.strip_suffix('\r').unwrap_or(original).len();
             updated.replace_range(range.start..end, &line);
             i
         } else {
@@ -225,9 +259,33 @@ impl Library {
 
     pub fn delete(&mut self, index: usize) -> Result<(), String> {
         let mut updated = self.raw.clone();
-        updated.replace_range(self.range(index)?, "");
+        let range = self.range(index)?;
+        self.check_release(index)?;
+        updated.replace_range(range, "");
         let document = parse(&updated)?;
         self.persist(updated, document)
+    }
+
+    // 原代碼消失後，下一筆同名話術不能在未經確認下自動啟用。
+    fn check_release(&self, index: usize) -> Result<(), String> {
+        let code = &self.entries()[index].code;
+        if !code.is_empty() && self.document.first_problem.is_some() {
+            for (entry, range) in self
+                .entries()
+                .iter()
+                .zip(&self.document.lines)
+                .skip(index + 1)
+            {
+                if entry.code.is_empty()
+                    && self.raw[range.clone()]
+                        .split_once('|')
+                        .is_some_and(|(other, _)| other.trim().eq_ignore_ascii_case(code))
+                {
+                    return Err(format!("代碼「{code}」有重複，請先處理「待修正」的話術。"));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn range(&self, index: usize) -> Result<Range<usize>, String> {
@@ -239,7 +297,8 @@ impl Library {
     }
 
     fn persist(&mut self, updated: String, document: Document) -> Result<(), String> {
-        storage::replace_phrases(&self.dir, &self.raw, &updated)?;
+        storage::replace_phrases(&self.dir, &self.raw, &updated, self.backup_needed)?;
+        self.backup_needed = false;
         self.raw = updated;
         self.document = document;
         Ok(())

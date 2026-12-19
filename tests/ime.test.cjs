@@ -142,6 +142,17 @@ test("找不到時不送出，退格、翻頁、取消和失焦清除搜尋", ()
   assert.equal(a.key(13).return, false);
 });
 
+test("跳過錯行和重複代碼，保留第一筆可用話術", () => {
+  const a = client();
+  const raw = "hi|招呼|第一筆\n錯行\nHI|重複|第二筆\nok|完成|已完成";
+  fs.writeFileSync(file, raw);
+  a.type(";;hi");
+  assert.equal(a.key(13).commitString, "第一筆");
+  a.type(";;ok");
+  assert.equal(a.key(13).commitString, "已完成");
+  assert.equal(fs.readFileSync(file, "utf8"), raw);
+});
+
 test("格式有誤顯示行號，保留原檔，不送出錯誤文字", () => {
   const a = client();
   fs.writeFileSync(file, "# 註解\n無效資料");

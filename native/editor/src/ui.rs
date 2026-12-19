@@ -320,13 +320,17 @@ impl App {
     fn start(&self) {
         match (self.opener)() {
             Ok(store) => {
+                let first = store
+                    .entries()
+                    .iter()
+                    .position(|entry| entry.code.is_empty());
                 *self.store.borrow_mut() = Some(store);
                 self.filter();
                 if self.count() == 0 {
                     self.draft(None);
                 } else {
-                    self.open(0);
-                    self.set_focus(SEARCH);
+                    self.open(first.unwrap_or(0));
+                    self.set_focus(if first.is_some() { TITLE } else { SEARCH });
                 }
             }
             Err(error) => {
@@ -350,6 +354,16 @@ impl App {
         store.as_ref()?.entries().get(index).cloned()
     }
 
+    fn repairing(&self) -> bool {
+        self.current.get().is_some_and(|index| {
+            self.store
+                .borrow()
+                .as_ref()
+                .and_then(|store| store.entries().get(index))
+                .is_some_and(|entry| entry.code.is_empty())
+        })
+    }
+
     fn values(&self) -> Entry {
         Entry {
             code: self.text(CODE),
@@ -371,9 +385,14 @@ impl App {
     }
 
     fn open(&self, index: usize) {
-        let Some(entry) = self.entry(index) else {
+        let Some(mut entry) = self.entry(index) else {
             return;
         };
+        if entry.code.is_empty() {
+            if let Some(store) = self.store.borrow().as_ref() {
+                entry.code = store.suggest_code();
+            }
+        }
         self.current.set(Some(index));
         self.last.set(index);
         self.fill(&entry);
@@ -425,7 +444,7 @@ impl App {
             return false;
         }
         let current = self.current.get();
-        if current.is_none() || self.dirty() {
+        if current.is_none() || self.dirty() || self.repairing() {
             entry.title = entry.title.trim().to_owned();
             entry.code = entry.code.trim().to_owned();
             let result = match self.store.borrow_mut().as_mut() {
@@ -799,7 +818,17 @@ impl App {
                 .iter()
                 .enumerate()
                 .filter(|(_, entry)| matches(entry, &query))
-                .map(|(index, entry)| (index, format!("{}，{}", entry.title, preview(&entry.text))))
+                .map(|(index, entry)| {
+                    let status = if entry.code.is_empty() {
+                        "待修正，"
+                    } else {
+                        ""
+                    };
+                    (
+                        index,
+                        format!("{status}{}，{}", entry.title, preview(&entry.text)),
+                    )
+                })
                 .collect(),
             None => Vec::new(),
         };
@@ -864,6 +893,9 @@ impl App {
             }
         };
         match &*self.bar.borrow() {
+            Bar::Idle if self.repairing() => {
+                "請確認標題和內容，再按「儲存」。系統會先備份原檔。".into()
+            }
             Bar::Idle if self.dirty() => "還沒儲存".into(),
             Bar::Idle => String::new(),
             Bar::Done(text) | Bar::Notice(text) => text.clone(),
@@ -892,6 +924,7 @@ impl App {
             match (broken, draft) {
                 (true, _) => "打不開話術庫",
                 (_, true) => "新增話術",
+                _ if self.repairing() => "待修正",
                 _ => "修改話術",
             },
         );
@@ -899,7 +932,7 @@ impl App {
         self.set_text(BODY_ERROR, if missing.1 { "請填回覆內容" } else { "" });
         self.set_text(
             CODE_HINT,
-            if draft {
+            if draft || self.repairing() {
                 "已自動填好"
             } else {
                 "叫出話術時輸入"
@@ -1243,7 +1276,8 @@ impl App {
             canvas.outline(card, d(8), d(2), ink, fill);
         }
         let line = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
-        let code_width = measure(&theme.small, &entry.code, 0).cx.min(d(88));
+        let label = code_label(&entry);
+        let code_width = measure(&theme.small, label, 0).cx.min(d(88));
         let right = area.right - d(14);
         let title = RECT {
             left: d(14),
@@ -1262,8 +1296,13 @@ impl App {
             bottom: d(59),
             ..title
         };
-        canvas.text(&theme.strong, ink, &entry.title, title, line);
-        canvas.text(&theme.small, muted, &entry.code, code, line);
+        let name = if entry.title.is_empty() {
+            "請填標題"
+        } else {
+            &entry.title
+        };
+        canvas.text(&theme.strong, ink, name, title, line);
+        canvas.text(&theme.small, muted, label, code, line);
         canvas.text(&theme.small, muted, &preview(&entry.text), body, line);
         canvas.blit(item.hDC, item.rcItem.left, item.rcItem.top);
     }
@@ -1637,8 +1676,16 @@ fn clip(text: &str, limit: usize) -> String {
 }
 
 /// `query` 已轉小寫；以空白分開的每個詞都要出現在標題、內容或代碼。
+fn code_label(entry: &Entry) -> &str {
+    if entry.code.is_empty() {
+        "待修正"
+    } else {
+        &entry.code
+    }
+}
+
 fn matches(entry: &Entry, query: &str) -> bool {
-    let fields = [&entry.title, &entry.text, &entry.code].map(|field| field.to_lowercase());
+    let fields = [entry.title.as_str(), &entry.text, code_label(entry)].map(str::to_lowercase);
     query
         .split_whitespace()
         .all(|word| fields.iter().any(|field| field.contains(word)))
