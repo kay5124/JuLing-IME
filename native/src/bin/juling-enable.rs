@@ -54,11 +54,15 @@ unsafe fn check_enabled(list: &ITfInputProcessorProfiles) -> Result<Keyboards> {
     Ok(keys)
 }
 
-unsafe fn is_default(list: &ITfInputProcessorProfiles) -> Result<bool> {
+unsafe fn default_pair(list: &ITfInputProcessorProfiles) -> Result<(GUID, GUID)> {
     let mut class = GUID::zeroed();
     let mut profile = GUID::zeroed();
     list.GetDefaultLanguageProfile(LANG, &GUID_TFCAT_TIP_KEYBOARD, &mut class, &mut profile)?;
-    Ok((class, profile) == (CLASS, PROFILE))
+    Ok((class, profile))
+}
+
+unsafe fn is_default(list: &ITfInputProcessorProfiles) -> Result<bool> {
+    Ok(default_pair(list)? == (CLASS, PROFILE))
 }
 
 const ILOT_UNINSTALL: u32 = 1;
@@ -72,6 +76,16 @@ enum Action {
     Remove,
     Check,
     Cleanup,
+    Resume(usize),
+}
+
+const RESUME: [&str; LEGACY_PROFILES.len()] = ["--resume-0", "--resume-1"];
+
+fn retry_argument(previous: Option<(GUID, GUID)>) -> &'static str {
+    LEGACY_PROFILES
+        .iter()
+        .position(|pair| Some(*pair) == previous)
+        .map_or("--cleanup", |i| RESUME[i])
 }
 
 fn operation(argument: &str) -> Option<Action> {
@@ -80,7 +94,10 @@ fn operation(argument: &str) -> Option<Action> {
         "--remove" => Some(Action::Remove),
         "--check" => Some(Action::Check),
         "--cleanup" => Some(Action::Cleanup),
-        _ => None,
+        _ => RESUME
+            .iter()
+            .position(|arg| *arg == argument)
+            .map(Action::Resume),
     }
 }
 
@@ -113,6 +130,10 @@ struct Keyboards {
 }
 
 impl Keyboards {
+    fn can_resume(self, i: usize, current_default: (GUID, GUID)) -> bool {
+        self.current && self.legacy[i] && LEGACY_PROFILES[i] == current_default
+    }
+
     fn observe(&mut self, row: &TF_INPUTPROCESSORPROFILE) {
         if row.dwProfileType != TF_PROFILETYPE_INPUTPROCESSOR
             || row.langid != LANG
@@ -152,6 +173,8 @@ impl Keyboards {
     }
 }
 
+const STILL_LISTED: HRESULT = HRESULT::from_win32(windows::Win32::Foundation::ERROR_RETRY.0);
+
 fn retire_old_keyboards(
     mut checked: impl FnMut() -> Result<Keyboards>,
     mut remove: impl FnMut(String) -> Result<()>,
@@ -165,7 +188,7 @@ fn retire_old_keyboards(
         }
     }
     if keys.legacy.contains(&true) {
-        return Err(E_FAIL.into());
+        return Err(STILL_LISTED.into());
     }
     Ok(())
 }
@@ -196,7 +219,10 @@ unsafe fn cleanup(install: InstallTip) -> Result<()> {
         || wait_for(|| confirmed(), pause),
         |old| install(PCWSTR(HSTRING::from(old).as_ptr()), ILOT_UNINSTALL).ok(),
     )
-    .or_else(|_| {
+    .or_else(|error| {
+        if error.code() != STILL_LISTED {
+            return Err(error);
+        }
         wait_for(
             || {
                 if confirmed()?.legacy.contains(&true) {
@@ -209,7 +235,7 @@ unsafe fn cleanup(install: InstallTip) -> Result<()> {
     })
 }
 
-unsafe fn cleanup_on_login(schedule: bool) -> Result<()> {
+unsafe fn cleanup_on_login(schedule: bool, previous: Option<(GUID, GUID)>) -> Result<()> {
     let mut key = HKEY::default();
     RegCreateKeyExW(
         HKEY_CURRENT_USER,
@@ -229,7 +255,7 @@ unsafe fn cleanup_on_login(schedule: bool) -> Result<()> {
             .map_err(|_| Error::from(E_FAIL))
             .and_then(|path| {
                 let path = path.to_str().ok_or(E_FAIL)?;
-                let command = format!("\"{path}\" --cleanup");
+                let command = format!("\"{path}\" {}", retry_argument(previous));
                 let data: Vec<u8> = command
                     .encode_utf16()
                     .chain([0])
@@ -276,7 +302,7 @@ unsafe fn configure(action: Action) -> Result<()> {
     let id = PCWSTR(current.as_ptr());
     match action {
         Action::Remove => {
-            let _ = cleanup_on_login(false);
+            let _ = cleanup_on_login(false, None);
             for (class, profile) in LEGACY_PROFILES {
                 let old = HSTRING::from(tip(class, profile));
                 let _ = install(PCWSTR(old.as_ptr()), ILOT_UNINSTALL);
@@ -284,17 +310,23 @@ unsafe fn configure(action: Action) -> Result<()> {
             return install(id, ILOT_UNINSTALL).ok();
         }
         Action::Cleanup => return cleanup(install),
-        Action::Enable => (),
+        Action::Enable | Action::Resume(_) => (),
         Action::Check => unreachable!(),
     }
     let address = GetProcAddress(module, s!("SetDefaultLayoutOrTip")).ok_or(E_FAIL)?;
     let set_default: InstallTip = std::mem::transmute(address);
-    if !Keyboards::read(&profiles()?)?.current {
+    let previous = default_pair(&profiles()?).ok();
+    if action == Action::Enable && !Keyboards::read(&profiles()?)?.current {
         let _ = install(id, 0);
     }
-    if let Err(error) = wait_for(|| check_enabled(&profiles()?), pause) {
+    let ready = wait_for(|| check_enabled(&profiles()?), pause);
+    if let Action::Resume(i) = action {
+        if !ready?.can_resume(i, default_pair(&profiles()?)?) {
+            return cleanup(install);
+        }
+    } else if let Err(error) = ready {
         eprintln!("未確認新版鍵盤啟用 {:?}", error.code());
-        return finish_cleanup(Err(error), |retry| cleanup_on_login(retry));
+        return finish_cleanup(Err(error), |retry| cleanup_on_login(retry, previous));
     }
     finish_switch(
         || {
@@ -303,7 +335,14 @@ unsafe fn configure(action: Action) -> Result<()> {
             primary
         },
         || switch_session(&profiles()?),
-        || finish_cleanup(cleanup(install), |retry| cleanup_on_login(retry)),
+        || {
+            let result = cleanup(install);
+            if action == Action::Enable {
+                finish_cleanup(result, |retry| cleanup_on_login(retry, None))
+            } else {
+                result
+            }
+        },
     )
 }
 
@@ -544,6 +583,27 @@ fn failed_or_stale_removal_is_not_success_and_does_not_skip_the_second_profile()
     );
     assert!(result.is_err());
     assert_eq!(attempts, 1);
+}
+
+#[test]
+fn delayed_upgrade_resumes_only_over_the_same_enabled_legacy_default() {
+    let mut keys = Keyboards {
+        current: true,
+        legacy: [true, true],
+    };
+    for (i, old) in LEGACY_PROFILES.into_iter().enumerate() {
+        let arg = retry_argument(Some(old));
+        assert_eq!(operation(arg), Some(Action::Resume(i)));
+        assert!(keys.can_resume(i, old));
+        assert!(!keys.can_resume(i, LEGACY_PROFILES[1 - i]));
+        assert!(!keys.can_resume(i, (CLASS, PROFILE)));
+        assert!(!keys.can_resume(i, (GUID::zeroed(), GUID::zeroed())));
+        keys.legacy[i] = false;
+        assert!(!keys.can_resume(i, old));
+    }
+    assert_eq!(retry_argument(None), "--cleanup");
+    assert_eq!(retry_argument(Some((CLASS, PROFILE))), "--cleanup");
+    assert_eq!(operation("--resume-2"), None);
 }
 
 #[test]
