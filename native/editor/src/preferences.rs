@@ -98,9 +98,7 @@ fn save_in_temporary_profile() {
     assert_eq!(std::env::var_os("APPDATA"), Some(dir));
     let defaults = load().unwrap();
     assert!(!defaults.simplified && !defaults.full_width && defaults.auto_select);
-    simplified(true).unwrap();
-    auto_select(false).unwrap();
-    full_width(true).unwrap();
+    crate::settings::tests::change_preferences(crate::settings_model(defaults, None));
     let prefs = load().unwrap();
     assert!(prefs.simplified && prefs.full_width && !prefs.auto_select);
 }

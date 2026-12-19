@@ -1,7 +1,8 @@
 //! 使用隱藏視窗與隔離的測試資料，不碰剪貼簿、鍵盤、滑鼠與使用者檔案。
 
 use super::*;
-use std::sync::{Mutex, MutexGuard};
+use crate::WINDOW_TESTS as SERIAL;
+use std::sync::MutexGuard;
 
 #[derive(Default)]
 struct Shared {
@@ -93,8 +94,6 @@ fn samples() -> Vec<Entry> {
         ),
     ]
 }
-
-static SERIAL: Mutex<()> = Mutex::new(());
 
 struct Bench {
     app: Rc<App>,
