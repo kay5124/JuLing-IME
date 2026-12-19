@@ -266,6 +266,13 @@ impl std::ops::Deref for Bench {
 #[test]
 fn window_stays_hidden_and_opens_the_first_phrase() {
     let b = bench(samples());
+    let mut class = [0u16; 128];
+    let size = unsafe { GetClassNameW(b.hwnd.get(), &mut class) } as usize;
+    let name = String::from_utf16_lossy(&class[..size]);
+    assert_eq!(
+        name,
+        format!("JuLingPhraseLibrary-{}", env!("CARGO_PKG_VERSION"))
+    );
     assert!(!unsafe { IsWindowVisible(b.hwnd.get()) }.as_bool());
     assert_eq!(b.rows(), 5);
     assert_eq!(b.text(TITLE), "請稍候");
@@ -458,6 +465,16 @@ fn pending_reply_opens_with_a_fresh_code_and_saves_without_retyping() {
     ]);
     assert!(b.text(HEADING).contains("待修正"));
     assert!(b.text(STATUS).contains("備份"));
+    b.resize(760, 580, 144);
+    let layout = b.layout.get();
+    let area = layout
+        .controls()
+        .into_iter()
+        .find(|(id, _)| *id == STATUS)
+        .unwrap()
+        .1
+        .unwrap();
+    assert!(area.right - area.left >= measure(&b.theme().body, &b.text(STATUS), 0).cx);
     assert_eq!(b.text(TITLE), "第二");
     assert!(!b.text(CODE).is_empty());
     assert!(!b.dirty());
@@ -886,6 +903,17 @@ fn write_snapshots() {
     }
     b.resize(960, 680, 96);
     b.restyle(paint::LIGHT, 96);
+    b.disk
+        .entries
+        .borrow_mut()
+        .push(entry("", "回覆", "請稍候，我正在確認。"));
+    b.start();
+    shoot("light-repair");
+    b.restyle(paint::DARK, 144);
+    b.resize(760, 580, 144);
+    shoot("dark-repair-small");
+    b.restyle(paint::LIGHT, 96);
+    b.resize(960, 680, 96);
     b.disk.entries.borrow_mut().clear();
     b.start();
     shoot("light-empty");

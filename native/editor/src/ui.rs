@@ -34,7 +34,7 @@ use windows::{
     },
 };
 
-const CLASS: PCWSTR = w!("JuLingPhraseLibrary");
+const CLASS: &str = concat!("JuLingPhraseLibrary-", env!("CARGO_PKG_VERSION"));
 const NAME: PCWSTR = w!("句翎注音 · 話術庫");
 
 const SEARCH_LABEL: i32 = 100;
@@ -215,19 +215,20 @@ impl App {
     fn create(self: &Rc<Self>, at: POINT) -> Result<()> {
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+            let class_name = HSTRING::from(CLASS);
             let class = WNDCLASSW {
                 lpfnWndProc: Some(window_proc),
                 hInstance: instance,
                 hIcon: LoadIconW(Some(instance), PCWSTR(1 as _))
                     .or_else(|_| LoadIconW(None, IDI_APPLICATION))?,
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
-                lpszClassName: CLASS,
+                lpszClassName: PCWSTR(class_name.as_ptr()),
                 ..Default::default()
             };
             RegisterClassW(&class);
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
-                CLASS,
+                &class_name,
                 NAME,
                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                 at.x,
@@ -893,9 +894,7 @@ impl App {
             }
         };
         match &*self.bar.borrow() {
-            Bar::Idle if self.repairing() => {
-                "請確認標題和內容，再按「儲存」。系統會先備份原檔。".into()
-            }
+            Bar::Idle if self.repairing() => "儲存前會自動備份".into(),
             Bar::Idle if self.dirty() => "還沒儲存".into(),
             Bar::Idle => String::new(),
             Bar::Done(text) | Bar::Notice(text) => text.clone(),
@@ -1753,13 +1752,13 @@ fn pick_file(owner: HWND) -> Option<PathBuf> {
 fn already_open() -> bool {
     unsafe {
         // 互斥鎖要留到程式結束，由系統回收。
-        if CreateMutexW(None, false, w!("Local\\JuLingPhraseLibrary")).is_err()
-            || GetLastError() != ERROR_ALREADY_EXISTS
-        {
+        let mutex = HSTRING::from(format!("Local\\{CLASS}"));
+        if CreateMutexW(None, false, &mutex).is_err() || GetLastError() != ERROR_ALREADY_EXISTS {
             return false;
         }
+        let class_name = HSTRING::from(CLASS);
         for _ in 0..40 {
-            if let Ok(window) = FindWindowW(CLASS, None) {
+            if let Ok(window) = FindWindowW(&class_name, None) {
                 if IsIconic(window).as_bool() {
                     let _ = ShowWindow(window, SW_RESTORE);
                 }
