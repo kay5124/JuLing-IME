@@ -1,4 +1,4 @@
-﻿#define Ver "0.7.0"
+﻿#define Ver "0.7.1"
 #define ClassId "{{19FDAA14-4076-4630-B428-FFE91A041AC3}"
 #define PreviousPath "Software\Classes\CLSID\{{42ECA834-94C9-4FFE-801B-1A8CB4046C6C}\InprocServer32"
 #define LegacyPath "Software\Classes\CLSID\{{8BF77CCA-4F46-4B48-A3AF-28A42A7DF711}\InprocServer32"
@@ -157,7 +157,7 @@ begin
       mbInformation, MB_OK);
   if not ExecAsOriginalUser(BinaryDir('') + '\juling-enable.exe', '--enable',
        BinaryDir(''), SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
-    MsgBox('句翎已安裝，但 Windows 尚未確認切換。請用你平常的帳號，在開始功能表開啟「切換新版句翎」。',
+    MsgBox('句翎已安裝，但 Windows 尚未確認切換或舊鍵盤清理。請用你平常的帳號，在開始功能表開啟「切換新版句翎」。',
       mbInformation, MB_OK);
 end;
 #endif

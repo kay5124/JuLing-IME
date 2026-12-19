@@ -2,7 +2,7 @@ use windows::core::GUID;
 
 pub const DISPLAY_NAME: &str = "句翎注音";
 pub const LANG: u16 = 0x0404;
-// Rotate this pair for incompatible in-process shell changes, not engine updates.
+// 自 v0.7.0 起固定使用同一個鍵盤身分，更新只替換元件路徑。
 pub const CLASS: GUID = GUID::from_u128(0x19fdaa14_4076_4630_b428_ffe91a041ac3);
 pub const PROFILE: GUID = GUID::from_u128(0x1a42ecf0_1830_4909_82b8_778f69008fa8);
 pub const LEGACY_PROFILES: [(GUID, GUID); 2] = [

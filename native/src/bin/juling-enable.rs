@@ -43,11 +43,15 @@ unsafe fn profiles() -> Result<ITfInputProcessorProfiles> {
     CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
 }
 
-unsafe fn check_enabled(list: &ITfInputProcessorProfiles) -> Result<()> {
+unsafe fn check_enabled(list: &ITfInputProcessorProfiles) -> Result<Keyboards> {
     if list.GetLanguageProfileDescription(&CLASS, LANG, &PROFILE)? != profile::DISPLAY_NAME {
         return Err(E_FAIL.into());
     }
-    list.IsEnabledLanguageProfile(&CLASS, LANG, &PROFILE)?.ok()
+    let keys = Keyboards::read(list)?;
+    if !keys.current {
+        return Err(E_FAIL.into());
+    }
+    Ok(keys)
 }
 
 unsafe fn is_default(list: &ITfInputProcessorProfiles) -> Result<bool> {
@@ -102,49 +106,75 @@ unsafe fn switch_session(list: &ITfInputProcessorProfiles) -> Result<()> {
     ))
 }
 
-unsafe fn legacy_enabled(list: &ITfInputProcessorProfiles, class: GUID, profile: GUID) -> bool {
-    list.IsEnabledLanguageProfile(&class, LANG, &profile)
-        .is_ok_and(|value| value.as_bool())
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+struct Keyboards {
+    current: bool,
+    legacy: [bool; LEGACY_PROFILES.len()],
 }
 
-unsafe fn any_legacy_enabled(list: &ITfInputProcessorProfiles) -> bool {
-    LEGACY_PROFILES
-        .into_iter()
-        .any(|(class, profile)| legacy_enabled(list, class, profile))
-}
-
-fn removable(active: &TF_INPUTPROCESSORPROFILE, default: bool, legacy: bool) -> bool {
-    legacy
-        && default
-        && active.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR
-        && (active.langid, active.clsid, active.guidProfile) == (LANG, CLASS, PROFILE)
-}
-
-fn remove_legacy(
-    mut eligible: impl FnMut(GUID, GUID) -> Result<bool>,
-    mut remove: impl FnMut(String) -> Result<()>,
-) -> Result<()> {
-    let mut result = Ok(());
-    for (class, profile) in LEGACY_PROFILES {
-        if eligible(class, profile)? {
-            result = result.and(remove(tip(class, profile)));
+impl Keyboards {
+    fn observe(&mut self, row: &TF_INPUTPROCESSORPROFILE) {
+        if row.dwProfileType != TF_PROFILETYPE_INPUTPROCESSOR
+            || row.langid != LANG
+            || row.dwFlags & TF_IPP_FLAG_ENABLED == 0
+        {
+            return;
+        }
+        let pair = (row.clsid, row.guidProfile);
+        if pair == (CLASS, PROFILE) {
+            self.current = true;
+        } else if let Some(i) = LEGACY_PROFILES.iter().position(|p| *p == pair) {
+            self.legacy[i] = true;
         }
     }
-    result
+
+    unsafe fn read(list: &ITfInputProcessorProfiles) -> Result<Self> {
+        let manager: ITfInputProcessorProfileMgr = list.cast()?;
+        let enumerator = manager.EnumProfiles(LANG)?;
+        let mut keyboards = Self::default();
+        loop {
+            let mut row = [TF_INPUTPROCESSORPROFILE::default()];
+            let mut fetched = 0;
+            enumerator.Next(&mut row, &mut fetched)?;
+            if fetched == 0 {
+                return Ok(keyboards);
+            }
+            keyboards.observe(&row[0]);
+        }
+    }
+
+    fn ensure_current(self, is_default: bool) -> Result<Self> {
+        if self.current && is_default {
+            Ok(self)
+        } else {
+            Err(E_FAIL.into())
+        }
+    }
 }
 
-unsafe fn cleanup(list: &ITfInputProcessorProfiles, install: InstallTip) -> Result<()> {
-    let manager: ITfInputProcessorProfileMgr = list.cast()?;
-    remove_legacy(
-        |class, profile| {
-            check_enabled(list)?;
-            let mut active = TF_INPUTPROCESSORPROFILE::default();
-            manager.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut active)?;
-            Ok(removable(
-                &active,
-                is_default(list)?,
-                legacy_enabled(list, class, profile),
-            ))
+fn retire_old_keyboards(
+    mut checked: impl FnMut() -> Result<Keyboards>,
+    mut remove: impl FnMut(String) -> Result<()>,
+) -> Result<()> {
+    let mut keys = checked()?;
+    for (i, (class, profile)) in LEGACY_PROFILES.into_iter().enumerate() {
+        if keys.legacy[i] {
+            // Windows 可能先回成功但清單未變，也可能另一份修復已先移除。
+            let _ = remove(tip(class, profile));
+            keys = checked()?;
+        }
+    }
+    if keys.legacy.contains(&true) {
+        return Err(E_FAIL.into());
+    }
+    Ok(())
+}
+
+unsafe fn cleanup(install: InstallTip) -> Result<()> {
+    retire_old_keyboards(
+        || {
+            let list = profiles()?;
+            check_enabled(&list)?.ensure_current(is_default(&list)?)
         },
         |old| install(PCWSTR(HSTRING::from(old).as_ptr()), ILOT_UNINSTALL).ok(),
     )
@@ -179,7 +209,10 @@ unsafe fn cleanup_on_login(schedule: bool) -> Result<()> {
                 RegSetValueExW(key, name, Some(0), REG_SZ, Some(&data)).ok()
             })
     } else {
-        RegDeleteValueW(key, name).ok()
+        match RegDeleteValueW(key, name) {
+            windows::Win32::Foundation::ERROR_FILE_NOT_FOUND => Ok(()),
+            status => status.ok(),
+        }
     };
     let _ = RegCloseKey(key);
     result
@@ -188,19 +221,18 @@ unsafe fn cleanup_on_login(schedule: bool) -> Result<()> {
 fn finish_switch(
     make_default: impl FnOnce() -> Result<()>,
     activate: impl FnOnce() -> Result<()>,
-    schedule_cleanup: impl FnOnce() -> Result<()>,
+    cleanup_now: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let saved = make_default();
     activate()?;
     saved?;
-    let _ = schedule_cleanup();
-    Ok(())
+    cleanup_now()
 }
 
 unsafe fn configure(action: Action) -> Result<()> {
     let list = profiles()?;
     if action == Action::Check {
-        return check_enabled(&list);
+        return check_enabled(&list).map(|_| ());
     }
     let module = LoadLibraryExW(w!("input.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
     let address = GetProcAddress(module, s!("InstallLayoutOrTip")).ok_or(E_FAIL)?;
@@ -210,21 +242,23 @@ unsafe fn configure(action: Action) -> Result<()> {
     match action {
         Action::Remove => {
             let _ = cleanup_on_login(false);
-            let _ = remove_legacy(
-                |_, _| Ok(true),
-                |old| install(PCWSTR(HSTRING::from(old).as_ptr()), ILOT_UNINSTALL).ok(),
-            );
+            for (class, profile) in LEGACY_PROFILES {
+                let old = HSTRING::from(tip(class, profile));
+                let _ = install(PCWSTR(old.as_ptr()), ILOT_UNINSTALL);
+            }
             return install(id, ILOT_UNINSTALL).ok();
         }
-        Action::Cleanup => return cleanup(&list, install),
+        Action::Cleanup => return cleanup(install),
         Action::Enable => (),
         Action::Check => unreachable!(),
     }
     let address = GetProcAddress(module, s!("SetDefaultLayoutOrTip")).ok_or(E_FAIL)?;
     let set_default: InstallTip = std::mem::transmute(address);
-    install(id, 0).ok()?;
-    check_enabled(&list)?;
-    finish_switch(
+    if !Keyboards::read(&list)?.current {
+        install(id, 0).ok()?;
+    }
+    check_enabled(&profiles()?)?;
+    let result = finish_switch(
         || {
             set_default(id, 0).ok()?;
             list.SetDefaultLanguageProfile(LANG, &CLASS, &PROFILE)?;
@@ -234,13 +268,10 @@ unsafe fn configure(action: Action) -> Result<()> {
             Ok(())
         },
         || switch_session(&list),
-        || {
-            if any_legacy_enabled(&list) {
-                cleanup_on_login(true)?;
-            }
-            Ok(())
-        },
-    )
+        || cleanup(install),
+    );
+    cleanup_on_login(result.is_err())?;
+    result
 }
 
 unsafe fn run(action: Action) -> Result<()> {
@@ -268,10 +299,10 @@ fn main() -> ExitCode {
             }
         }
         let (message, icon) = if success {
-            (w!("已要求 Windows 切換到新版句翎。請點回輸入框，若仍是舊版，請按 Win + 空白鍵選擇灰色「注」的句翎注音。\n右鍵點工作列右下角通知區的橘色「句」可開啟選單。沒看到時請展開隱藏圖示。"), MB_ICONINFORMATION)
+            (w!("句翎已啟用，已確認舊版鍵盤不在清單中。\n按 Win + 空白鍵可選擇灰色「注」的句翎注音。右鍵點橘色「句」可開啟選單。"), MB_ICONINFORMATION)
         } else {
             (
-                w!("無法確認切換。請按 Win + 空白鍵選句翎，或到「句翎設定」查看診斷。"),
+                w!("Windows 尚未確認鍵盤切換或舊版清理。請按 Win + 空白鍵選灰色「注」的句翎注音，再執行「切換新版句翎」。"),
                 MB_ICONWARNING,
             )
         };
@@ -287,7 +318,7 @@ fn main() -> ExitCode {
 }
 
 #[test]
-fn default_and_activation_are_independent_and_cleanup_is_optional() {
+fn default_and_activation_must_succeed_before_cleanup_and_failure_is_reported() {
     use std::cell::Cell;
     for (save, activate) in [(true, false), (false, true), (false, false), (true, true)] {
         let stage = Cell::new(0);
@@ -307,7 +338,7 @@ fn default_and_activation_are_independent_and_cleanup_is_optional() {
             },
         );
         assert_eq!(stage.get(), if save && activate { 3 } else { 2 });
-        assert_eq!(result.is_ok(), save && activate);
+        assert!(result.is_err());
     }
 }
 
@@ -326,7 +357,31 @@ fn only_explicit_actions_and_session_activation() {
 }
 
 #[test]
-fn migration_distinguishes_old_and_new_tip() {
+fn cleanup_does_not_require_switching_away_from_an_unrelated_keyboard() {
+    use std::cell::Cell;
+    let mut keys = Keyboards::default();
+    for (class, profile) in [(CLASS, PROFILE), LEGACY_PROFILES[0], LEGACY_PROFILES[1]] {
+        keys.observe(&TF_INPUTPROCESSORPROFILE {
+            dwProfileType: TF_PROFILETYPE_INPUTPROCESSOR,
+            langid: LANG,
+            clsid: class,
+            guidProfile: profile,
+            dwFlags: TF_IPP_FLAG_ENABLED,
+            ..Default::default()
+        });
+    }
+    for language in [0x0409, LANG] {
+        keys.observe(&TF_INPUTPROCESSORPROFILE {
+            dwProfileType: TF_PROFILETYPE_INPUTPROCESSOR,
+            langid: language,
+            clsid: GUID::from_u128(0x1122),
+            guidProfile: GUID::from_u128(0x3344),
+            dwFlags: TF_IPP_FLAG_ENABLED | TF_IPP_FLAG_ACTIVE,
+            ..Default::default()
+        });
+    }
+    assert_eq!(keys.legacy, [true, true]);
+    assert!(keys.current);
     assert_eq!(
         tip(CLASS, PROFILE),
         "0x0404:{19FDAA14-4076-4630-B428-FFE91A041AC3}{1A42ECF0-1830-4909-82B8-778F69008FA8}"
@@ -335,46 +390,109 @@ fn migration_distinguishes_old_and_new_tip() {
         "0x0404:{42ECA834-94C9-4FFE-801B-1A8CB4046C6C}{DF580C69-45A2-4ACC-A42E-E5707D1933AF}",
         "0x0404:{8BF77CCA-4F46-4B48-A3AF-28A42A7DF711}{B187A974-B757-4150-8886-2DE4C85C3817}",
     ];
-    let mut removed = Vec::new();
-    let result = remove_legacy(
-        |_, _| Ok(true),
-        |old| {
-            removed.push(old);
-            Err(E_FAIL.into())
+    for present in [[true, true], [false, true], [true, false], [false, false]] {
+        let state = Cell::new(Keyboards {
+            legacy: present,
+            ..keys
+        });
+        let mut removed = Vec::new();
+        for _ in 0..2 {
+            finish_switch(
+                || Ok(()),
+                || Ok(()),
+                || {
+                    retire_old_keyboards(
+                        || state.get().ensure_current(true),
+                        |old| {
+                            let i = expected.iter().position(|s| *s == old).unwrap();
+                            let mut next = state.get();
+                            assert!(next.legacy[i]);
+                            next.legacy[i] = false;
+                            state.set(next);
+                            removed.push(old);
+                            Ok(())
+                        },
+                    )
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(removed.len(), present.iter().filter(|&&v| v).count());
+        assert_eq!(state.get().legacy, [false; 2]);
+    }
+}
+
+#[test]
+fn ignore_disabled_mismatched_and_non_chinese_profiles() {
+    let mut keys = Keyboards::default();
+    for (class, profile) in [(CLASS, PROFILE), LEGACY_PROFILES[0], LEGACY_PROFILES[1]] {
+        let row = TF_INPUTPROCESSORPROFILE {
+            dwProfileType: TF_PROFILETYPE_INPUTPROCESSOR,
+            langid: LANG,
+            clsid: class,
+            guidProfile: profile,
+            dwFlags: TF_IPP_FLAG_ENABLED,
+            ..Default::default()
+        };
+        keys.observe(&TF_INPUTPROCESSORPROFILE { dwFlags: 0, ..row });
+        keys.observe(&TF_INPUTPROCESSORPROFILE {
+            langid: 0x409,
+            ..row
+        });
+        keys.observe(&TF_INPUTPROCESSORPROFILE {
+            guidProfile: GUID::zeroed(),
+            ..row
+        });
+        keys.observe(&TF_INPUTPROCESSORPROFILE {
+            dwProfileType: TF_PROFILETYPE_KEYBOARDLAYOUT,
+            ..row
+        });
+    }
+    assert_eq!(keys, Keyboards::default());
+}
+
+#[test]
+fn failed_or_stale_removal_is_not_success_and_does_not_skip_the_second_profile() {
+    let keys = Keyboards {
+        current: true,
+        legacy: [true, true],
+    };
+    for failure in [false, true] {
+        let mut attempts = 0;
+        let result = retire_old_keyboards(
+            || Ok(keys),
+            |_| {
+                attempts += 1;
+                if failure {
+                    Err(E_FAIL.into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(attempts, 2);
+        assert!(result.is_err());
+    }
+    assert!(retire_old_keyboards(|| keys.ensure_current(false), |_| panic!()).is_err());
+    let absent = Keyboards {
+        current: false,
+        ..keys
+    };
+    assert!(retire_old_keyboards(|| absent.ensure_current(true), |_| panic!()).is_err());
+    let mut reads = 0;
+    let mut attempts = 0;
+    let result = retire_old_keyboards(
+        || {
+            reads += 1;
+            keys.ensure_current(reads == 1)
+        },
+        |_| {
+            attempts += 1;
+            Ok(())
         },
     );
     assert!(result.is_err());
-    assert_eq!(removed, expected);
-    let mut active = TF_INPUTPROCESSORPROFILE {
-        dwProfileType: TF_PROFILETYPE_INPUTPROCESSOR,
-        langid: LANG,
-        clsid: CLASS,
-        guidProfile: PROFILE,
-        ..Default::default()
-    };
-    assert!(removable(&active, true, true));
-    assert!(!removable(&active, false, true));
-    assert!(!removable(&active, true, false));
-    for (i, (class, profile)) in LEGACY_PROFILES.into_iter().enumerate() {
-        removed.clear();
-        remove_legacy(
-            |c, p| Ok(removable(&active, true, (c, p) == (class, profile))),
-            |old| {
-                removed.push(old);
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(removed, [expected[i]]);
-        active.clsid = class;
-        assert!(!removable(&active, true, true));
-        active.clsid = CLASS;
-        active.guidProfile = profile;
-        assert!(!removable(&active, true, true));
-        active.guidProfile = PROFILE;
-    }
-    active.langid = 0x409;
-    assert!(!removable(&active, true, true));
+    assert_eq!(attempts, 1);
 }
 
 #[test]
@@ -384,16 +502,7 @@ fn read_active_keyboard() -> Result<()> {
         desktop_user()?;
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let list = profiles()?;
-        let manager: ITfInputProcessorProfileMgr = list.cast()?;
-        let mut active = TF_INPUTPROCESSORPROFILE::default();
-        manager.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut active)?;
-        println!(
-            "Active language {:04X}, legacy enabled {}",
-            active.langid,
-            any_legacy_enabled(&list)
-        );
-        assert_ne!(active.langid, 0);
-        drop(manager);
+        println!("JuLing profiles {:?}", Keyboards::read(&list)?);
         drop(list);
         CoUninitialize();
     }
