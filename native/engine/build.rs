@@ -45,8 +45,31 @@ fn main() {
     write_index(&out, "predictions", prediction_index(&data).iter());
 }
 
+type PredictionRows<'a> = BTreeMap<String, Vec<(f64, &'a str, &'a str)>>;
+
+fn rank_prediction<'a>(
+    rows: &mut PredictionRows<'a>,
+    key: String,
+    weight: f64,
+    word: &'a str,
+    sounds: &'a str,
+) {
+    let row = rows.entry(key).or_default();
+    if let Some(index) = row.iter().position(|(_, value, _)| *value == word) {
+        if row[index].0 >= weight {
+            return;
+        }
+        row.remove(index);
+    }
+    let index = row.partition_point(|entry| entry.0 >= weight);
+    if index < 9 {
+        row.insert(index, (weight, word, sounds));
+        row.truncate(9);
+    }
+}
+
 fn prediction_index(data: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let mut rows = BTreeMap::<String, Vec<(f64, &str, &str)>>::new();
+    let mut rows = PredictionRows::new();
     for (key, values) in data {
         if is_special(key) || !(4..=12).contains(&key.len()) {
             continue;
@@ -70,6 +93,9 @@ fn prediction_index(data: &BTreeMap<String, String>) -> BTreeMap<String, String>
             for (i, (split, _)) in word.char_indices().enumerate() {
                 let tail = &word[split..];
                 let tail_key = &key[2 * i..];
+                if i > 0 {
+                    rank_prediction(&mut rows, format!("{}:", &word[..split]), weight, word, key);
+                }
                 if i > 0
                     && !data.get(tail_key).is_some_and(|values| {
                         values
@@ -83,20 +109,13 @@ fn prediction_index(data: &BTreeMap<String, String>) -> BTreeMap<String, String>
                 let reading = &sounds[i];
                 for (offset, symbol) in reading.char_indices() {
                     let prefix = &reading[..offset + symbol.len_utf8()];
-                    let row = rows
-                        .entry(format!("{}:{prefix}", &word[..split]))
-                        .or_default();
-                    if let Some(index) = row.iter().position(|(_, value, _)| *value == tail) {
-                        if row[index].0 >= weight {
-                            continue;
-                        }
-                        row.remove(index);
-                    }
-                    let index = row.partition_point(|entry| entry.0 >= weight);
-                    if index < 9 {
-                        row.insert(index, (weight, tail, tail_key));
-                        row.truncate(9);
-                    }
+                    rank_prediction(
+                        &mut rows,
+                        format!("{}:{prefix}", &word[..split]),
+                        weight,
+                        tail,
+                        tail_key,
+                    );
                 }
             }
         }

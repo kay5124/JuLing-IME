@@ -3,7 +3,7 @@ use std::ops::Range;
 use crate::{
     bopomofo::Syllable,
     candidates,
-    dictionary::{self, MAX_SPAN},
+    dictionary::{self, Prediction, MAX_SPAN},
     Preedit,
 };
 
@@ -95,24 +95,49 @@ impl Composition {
         self.cursor = end;
     }
 
-    pub fn prediction_context(&self) -> Option<(String, String)> {
-        if self.cursor != self.syllables.len() || self.pending.is_empty() {
-            return None;
+    pub fn predictions(&self) -> Vec<Prediction> {
+        if self.cursor != self.syllables.len() {
+            return Vec::new();
+        }
+        let path = self.best_path();
+        if self.pending.is_empty() {
+            let begin = self.fixed.last().map_or(0, |word| word.span.end);
+            for (i, word) in path.iter().enumerate() {
+                let start = word.span.start;
+                if start < begin || self.cursor - start > MAX_SPAN {
+                    continue;
+                }
+                let text: String = path[i..].iter().map(|word| word.text).collect();
+                let items = dictionary::completed(&text, &self.syllables[start..]);
+                if !items.is_empty() {
+                    return items;
+                }
+            }
+            return Vec::new();
         }
         let mut prefix = String::new();
-        for word in self.best_path().into_iter().rev() {
-            if self.syllables[word.span.start] == LITERAL {
+        for word in path.iter().rev() {
+            if self.syllables[word.span.start] == LITERAL || prefix.chars().count() >= 5 {
                 break;
             }
             prefix.insert_str(0, word.text);
         }
-        Some((prefix, self.pending.reading()))
+        dictionary::predict(&prefix, &self.pending.reading())
     }
 
-    pub fn adopt_prediction(&mut self, text: &'static str, keys: &[[u8; 2]]) {
+    pub fn adopt_prediction(&mut self, item: Prediction) {
+        let start = self.cursor - item.replace;
         self.fixed = self.best_path();
+        self.fixed.retain(|word| word.span.end <= start);
         self.pending.clear();
-        self.insert_word(keys, text);
+        self.syllables.extend_from_slice(item.append);
+        self.cursor = self.syllables.len();
+        let word = Word {
+            span: start..self.cursor,
+            text: item.text,
+        };
+        self.fixed
+            .extend(word.span.clone().filter_map(|i| word.character(i)));
     }
 
     pub fn insert_component(&mut self, group: usize, value: u16) {

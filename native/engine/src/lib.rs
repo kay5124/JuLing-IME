@@ -14,9 +14,11 @@ pub use storage::{
 };
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use candidates::Move;
 use composition::{Candidates, Composition};
+use dictionary::Prediction;
 use keys::*;
 use phrases::Picker;
 
@@ -40,8 +42,6 @@ pub fn save_prediction(dir: &Path, value: bool) -> std::io::Result<()> {
     read_prediction(dir)?;
     storage::save_switch(dir, PREDICTION_FILE, value)
 }
-
-type Prediction = (&'static str, Vec<[u8; 2]>);
 
 enum Action {
     Toggle,
@@ -84,9 +84,8 @@ pub struct Engine {
     english_segment: bool,
     composition: Composition,
     candidates: Option<Candidates>,
-    predictions: Vec<Prediction>,
-    prediction_cursor: usize,
-    prediction_dismissed: bool,
+    predictions: OnceLock<Vec<Prediction>>,
+    prediction_cursor: Option<usize>,
     phrases: Option<Picker>,
     notice: Option<String>,
 }
@@ -118,9 +117,8 @@ impl Engine {
             english_segment: false,
             composition,
             candidates: None,
-            predictions: Vec::new(),
-            prediction_cursor: 0,
-            prediction_dismissed: false,
+            predictions: OnceLock::new(),
+            prediction_cursor: None,
             phrases: None,
             notice,
         }
@@ -131,7 +129,10 @@ impl Engine {
     }
 
     pub fn can_switch_language(&self) -> bool {
-        self.phrases.is_none() && self.candidates.is_none() && self.composition.pending.is_empty()
+        self.phrases.is_none()
+            && self.candidates.is_none()
+            && self.prediction_cursor.is_none()
+            && self.composition.pending.is_empty()
     }
 
     pub fn press(&mut self, vk: u16, shift: bool, ctrl: bool) -> Option<String> {
@@ -139,19 +140,14 @@ impl Engine {
         self.notice = None;
         if !matches!(
             action,
-            Action::Escape | Action::OpenPredictions | Action::Toggle | Action::Width
-        ) {
-            self.prediction_dismissed = false;
-        }
-        if !matches!(
-            action,
             Action::Choose(_)
                 | Action::MoveChoice(_)
+                | Action::OpenPredictions
                 | Action::Escape
                 | Action::Toggle
                 | Action::Width
         ) {
-            self.predictions.clear();
+            self.reset_predictions();
         }
         match action {
             Action::Toggle => self.toggle(),
@@ -164,12 +160,10 @@ impl Engine {
                 }
             }
             Action::Escape => {
-                if !self.predictions.is_empty() {
-                    self.predictions.clear();
-                    self.prediction_dismissed = true;
-                } else if self.candidates.take().is_none() {
+                if self.prediction_cursor.is_none() && self.candidates.take().is_none() {
                     self.composition.pending.clear();
                 }
+                self.dismiss_predictions();
             }
             Action::Clear => self.clear(),
             Action::Backspace => {
@@ -188,10 +182,7 @@ impl Engine {
             Action::Commit => return Some(self.commit(None)),
             Action::Punctuation(text) => return Some(self.commit(Some(text))),
             Action::OpenCandidates => self.candidates = Some(self.composition.candidates()),
-            Action::OpenPredictions => {
-                self.predictions = self.available_predictions();
-                self.prediction_cursor = 0;
-            }
+            Action::OpenPredictions => self.prediction_cursor = Some(0),
             Action::SwitchEnglish => {
                 self.composition.finish_before_ascii();
                 self.english_segment = !self.english_segment;
@@ -206,29 +197,26 @@ impl Engine {
                     self.phrases = None;
                     return Some(text);
                 }
-                if !self.predictions.is_empty() {
-                    let index = number.map_or(self.prediction_cursor, |index| {
-                        candidates::page_start(self.prediction_cursor) + index
-                    });
-                    if let Some((text, keys)) = self.predictions.get(index) {
-                        self.composition.adopt_prediction(text, keys);
-                        self.predictions.clear();
+                if let Some(cursor) = self.prediction_cursor {
+                    let index = number.unwrap_or(cursor);
+                    if let Some(&item) = self.available_predictions().get(index) {
+                        self.composition.adopt_prediction(item);
+                        self.dismiss_predictions();
                     }
                 } else if let Some(choices) = &self.candidates {
                     if self.composition.choose(choices, number) {
                         self.candidates = None;
+                        self.dismiss_predictions();
                     }
                 }
             }
             Action::MoveChoice(direction) => {
                 if let Some(picker) = &mut self.phrases {
                     picker.move_cursor(direction);
-                } else if !self.predictions.is_empty() {
-                    candidates::move_cursor(
-                        &mut self.prediction_cursor,
-                        self.predictions.len(),
-                        direction,
-                    );
+                } else if let Some(mut cursor) = self.prediction_cursor {
+                    let len = self.available_predictions().len();
+                    candidates::move_cursor(&mut cursor, len, direction);
+                    self.prediction_cursor = Some(cursor);
                 } else if let Some(choices) = &mut self.candidates {
                     candidates::move_cursor(&mut choices.cursor, choices.words.len(), direction);
                 }
@@ -264,8 +252,7 @@ impl Engine {
         self.composition = Composition::default();
         self.composition.auto_select = auto_select;
         self.candidates = None;
-        self.predictions.clear();
-        self.prediction_dismissed = false;
+        self.reset_predictions();
         self.english_segment = false;
         self.phrases = None;
         self.notice = None;
@@ -280,8 +267,8 @@ impl Engine {
         let mut view = self.composition.display();
         if let Some(choices) = &self.candidates {
             candidates::append_page(&mut view, &choices.words, choices.cursor, |word| word.text);
-        } else if !self.predictions.is_empty() {
-            self.append_predictions(&mut view);
+        } else if let Some(cursor) = self.prediction_cursor {
+            self.append_predictions(&mut view, cursor);
         }
         self.append_notice(&mut view);
         view
@@ -305,10 +292,13 @@ impl Engine {
         let mut popup = String::new();
         if let Some(choices) = &self.candidates {
             candidates::append_page(&mut popup, &choices.words, choices.cursor, |word| word.text);
-        } else if !self.predictions.is_empty() {
-            self.append_predictions(&mut popup);
-        } else if let Some((text, _)) = self.available_predictions().first() {
-            popup = format!("⇥ {text}");
+        } else if let Some(cursor) = self.prediction_cursor {
+            self.append_predictions(&mut popup, cursor);
+        } else if self.notice.is_none() {
+            for item in self.available_predictions() {
+                popup.push_str("\n⇥ ");
+                popup.push_str(item.text);
+            }
         }
         if popup.starts_with('\n') {
             popup.remove(0);
@@ -317,10 +307,8 @@ impl Engine {
         popup
     }
 
-    fn append_predictions(&self, view: &mut String) {
-        candidates::append_page(view, &self.predictions, self.prediction_cursor, |item| {
-            item.0
-        });
+    fn append_predictions(&self, view: &mut String, cursor: usize) {
+        candidates::append_page(view, self.available_predictions(), cursor, |item| item.text);
     }
 
     pub fn simplified(&self) -> bool {
@@ -334,7 +322,7 @@ impl Engine {
             self.english_segment = false;
         }
         if !self.prediction {
-            self.predictions.clear();
+            self.reset_predictions();
         }
         match read_full_width(&self.dir) {
             Ok(value) => self.full_width = value,
@@ -372,8 +360,7 @@ impl Engine {
     pub fn toggle_prediction(&mut self) {
         if self.save_switch(save_prediction(&self.dir, !self.prediction), "預測") {
             self.prediction = !self.prediction;
-            self.predictions.clear();
-            self.prediction_dismissed = false;
+            self.reset_predictions();
         }
     }
 
@@ -387,14 +374,22 @@ impl Engine {
         }
     }
 
-    fn available_predictions(&self) -> Vec<Prediction> {
-        if !self.prediction || self.prediction_dismissed || self.english_segment {
-            return Vec::new();
+    fn reset_predictions(&mut self) {
+        self.predictions.take();
+        self.prediction_cursor = None;
+    }
+
+    fn dismiss_predictions(&mut self) {
+        self.predictions = OnceLock::from(Vec::new());
+        self.prediction_cursor = None;
+    }
+
+    fn available_predictions(&self) -> &[Prediction] {
+        if !self.prediction || self.english_segment || self.composition.is_empty() {
+            return &[];
         }
-        let Some((prefix, pending)) = self.composition.prediction_context() else {
-            return Vec::new();
-        };
-        dictionary::predict(&prefix, &pending)
+        self.predictions
+            .get_or_init(|| self.composition.predictions())
     }
 
     pub fn full_width(&self) -> bool {
@@ -427,6 +422,7 @@ impl Engine {
         if self.composition.auto_select != value {
             self.composition.auto_select = value;
             self.candidates = None;
+            self.reset_predictions();
         }
     }
 
@@ -496,7 +492,10 @@ impl Engine {
                 .map(Action::Punctuation);
         }
         if vk == ESC {
-            if self.candidates.is_some() || !self.composition.pending.is_empty() {
+            if self.candidates.is_some()
+                || self.prediction_cursor.is_some()
+                || !self.composition.pending.is_empty()
+            {
                 return Some(Action::Escape);
             }
             return (active || self.phrases.is_some() || self.notice.is_some())
@@ -530,7 +529,7 @@ impl Engine {
                 }),
             };
         }
-        if !self.predictions.is_empty() {
+        if self.prediction_cursor.is_some() {
             if vk == TAB && !shift {
                 return Some(Action::Escape);
             }
@@ -547,9 +546,9 @@ impl Engine {
         if vk == 0x10 && !shift && self.mixed_input && active {
             return Some(Action::SwitchEnglish);
         }
-        if vk == TAB
+        if matches!(vk, TAB | UP)
             && !shift
-            && self.predictions.is_empty()
+            && self.notice.is_none()
             && !self.available_predictions().is_empty()
         {
             return Some(Action::OpenPredictions);
