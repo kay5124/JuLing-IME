@@ -1177,7 +1177,7 @@ impl App {
             }
             Bar::Ask(After::Reset) => "要放棄剛才輸入的內容嗎？".into(),
             Bar::Ask(_) => format!("{}還沒儲存，要先儲存嗎？", title()),
-            Bar::Delete => format!("要刪除{}嗎？刪除後無法復原。", title()),
+            Bar::Delete => format!("要刪除{}嗎？刪除前會自動備份。", title()),
             Bar::DeleteMany => self.delete_question(),
             Bar::Failed(error) => error.clone(),
             Bar::Broken(error) => format!("{error}\n原本的話術沒有被更動。"),
