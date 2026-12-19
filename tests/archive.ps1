@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead((Join-Path $PSScriptRoot '..\JuLing-Windows.zip'))
 try {
-    foreach ($name in 'JuLing/index.js', 'JuLing/readings.json', 'JuLing/ime.json', 'JuLing/icon.ico', 'JuLing/icons/simC.ico', 'JuLing/icons/traC.ico', 'README.txt') {
+    foreach ($name in 'JuLing/index.js', 'JuLing/JuLingEditor.exe', 'JuLing/readings.json', 'JuLing/ime.json', 'JuLing/icon.ico', 'JuLing/icons/simC.ico', 'JuLing/icons/traC.ico', 'README.txt') {
         $entry = $archive.GetEntry($name)
         if (!$entry -or !$entry.Length) { throw "Missing ZIP entry $name" }
         $stream = $entry.Open()

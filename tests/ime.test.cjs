@@ -65,6 +65,20 @@ test("首次繁體，鍵盤切簡體，候選與輸出一致，重開保留且�
   assert.equal(c.key(13).commitString, "中國");
 });
 
+test("選單與編輯快捷鍵共用圖形話術庫，過濾按鍵不重複啟動", (t) => {
+  const opened = t.mock.method(require("node:child_process"), "execFile", () => {});
+  const a = client();
+  const edit = a.call("onMenu").return.find(item => item.text.includes("編輯話術庫"));
+  a.call("onCommand", {id: edit.id});
+  assert.ok(a.key(";", [16, 17], true).return);
+  assert.equal(opened.mock.calls.length, 2);
+  for (const call of opened.mock.calls) {
+    const [exe, args] = call.arguments;
+    assert.equal(exe, path.resolve(__dirname, "../dist/JuLing/JuLingEditor.exe"));
+    assert.deepEqual(args, []);
+  }
+});
+
 test("單個分號保留ㄤ，組字中不搶快捷鍵，兩次分號開庫且不重複輸入", () => {
   const a = client();
   assert.equal(a.key(";", [], true).compositionString, "ㄤ");

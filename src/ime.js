@@ -89,6 +89,7 @@ class Session {
     if (!this.open || (keys[18] & 128) || (keys[91] & 128) || (keys[92] & 128)) return null;
     if ([16, 17, 18, 91, 92].includes(vk)) return null;
     if (ctrl && shift && vk === 71) return this.command(commands.convert, true);
+    if (ctrl && shift && vk === 186) return {editLibrary: true};
     if (this.english || (keys[20] & 1)) return null;
     if (this.picker) {
       if (ctrl) return null;
@@ -123,7 +124,7 @@ class Session {
       case "onMenu":
         return {return: [
           {id: commands.convert, text: "簡繁模式：" + (this.simplified ? "簡體" : "繁體") + "    Ctrl+Shift+G"},
-          {id: commands.edit, text: "編輯話術庫…"},
+          {id: commands.edit, text: "編輯話術庫…    Ctrl+Shift+;"},
           {text: "叫出話術庫    ;; 或 Ctrl+;"}
         ]};
       case "onCommand":
@@ -137,6 +138,9 @@ class Session {
       case "onKeyDown": {
         const pending = this.pending;
         this.pending = null;
+        if (pending && pending.vk === req.keyCode && pending.reply.editLibrary) {
+          return {return: true, ...this.command(commands.edit)};
+        }
         return pending && pending.vk === req.keyCode ? {...pending.reply, return: true} : {};
       }
       case "filterKeyUp":
