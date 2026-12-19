@@ -1,5 +1,6 @@
 use crate::storage;
 use std::{
+    collections::HashMap,
     fs::{self, OpenOptions},
     io::{self, ErrorKind},
     path::Path,
@@ -13,6 +14,26 @@ pub(crate) struct Memory {
     pub enabled: bool,
     pub generation: u64,
     entries: Vec<(String, String)>,
+    index: HashMap<Vec<u8>, &'static str>,
+}
+
+pub(crate) struct Update {
+    generation: u64,
+    choices: Vec<(String, String)>,
+}
+
+impl Update {
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        Memory::update(dir, false, |state| {
+            if !state.enabled || state.generation != self.generation {
+                return false;
+            }
+            for (key, word) in &self.choices {
+                state.remember(key, word);
+            }
+            true
+        })
+    }
 }
 
 fn invalid() -> io::Error {
@@ -20,6 +41,62 @@ fn invalid() -> io::Error {
 }
 
 impl Memory {
+    pub fn load(dir: &Path) -> Self {
+        let mut state = Self::read(dir).unwrap_or_default();
+        if state.enabled {
+            for (key, word) in &state.entries {
+                if let Some((text, _)) =
+                    crate::dictionary::words(key.as_bytes()).find(|(text, _)| text == word)
+                {
+                    state.index.insert(key.as_bytes().to_vec(), text);
+                }
+            }
+        }
+        state
+    }
+
+    pub fn get(&self, key: &[u8]) -> Option<&'static str> {
+        self.index.get(key).copied()
+    }
+
+    fn remember(&mut self, key: &str, word: &str) {
+        self.entries.retain(|(k, _)| k != key);
+        if self.entries.len() == MAX {
+            let (old, _) = self.entries.remove(0);
+            self.index.remove(old.as_bytes());
+        }
+        self.entries.push((key.into(), word.into()));
+    }
+
+    pub fn learn(
+        &mut self,
+        choices: impl Iterator<Item = (Vec<u8>, &'static str)>,
+    ) -> Option<Update> {
+        if !self.enabled {
+            return None;
+        }
+        let mut updates = Vec::new();
+        for (key, word) in choices {
+            if key.is_empty()
+                || key.len() > 64
+                || word.chars().count() * 2 != key.len()
+                || word.chars().any(|c| c.is_ascii() || c.is_whitespace())
+                || !key.iter().all(u8::is_ascii_graphic)
+                || !crate::dictionary::words(&key).any(|(text, _)| text == word)
+            {
+                continue;
+            }
+            self.index.insert(key.clone(), word);
+            let key = String::from_utf8(key).ok()?;
+            self.remember(&key, word);
+            updates.push((key, word.to_owned()));
+        }
+        (!updates.is_empty()).then_some(Update {
+            generation: self.generation,
+            choices: updates,
+        })
+    }
+
     pub fn read(dir: &Path) -> io::Result<Self> {
         let data = match storage::read_file(&dir.join(FILE)) {
             Ok(data) => data,
@@ -44,6 +121,7 @@ impl Memory {
             },
             generation: generation.parse().map_err(|_| invalid())?,
             entries: Vec::new(),
+            index: HashMap::new(),
         };
         for row in lines {
             let (key, word) = row.split_once('\t').ok_or_else(invalid)?;
@@ -117,4 +195,42 @@ pub fn clear_memory(dir: &Path) -> io::Result<()> {
         state.generation = state.generation.wrapping_add(1);
         true
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_unique_entries_and_old_batches_cannot_resurrect_erased_words() {
+        let mut state = Memory::default();
+        for n in 0..=MAX {
+            state.remember(&format!("{n:04}"), "詞庫");
+        }
+        assert_eq!(state.entries.len(), MAX);
+        assert_eq!(state.entries[0].0, "0001");
+        state.remember("0001", "選字");
+        assert_eq!(state.entries.len(), MAX);
+        assert_eq!(state.entries.last().unwrap().1, "選字");
+        let dir = std::env::temp_dir().join(format!("juling-memory-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let update = Update {
+            generation: 0,
+            choices: vec![("AA".into(), "甲".into())],
+        };
+        let second = Update {
+            generation: 0,
+            choices: vec![("BB".into(), "乙".into())],
+        };
+        update.save(&dir).unwrap();
+        second.save(&dir).unwrap();
+        assert_eq!(Memory::read(&dir).unwrap().entries.len(), 2);
+        clear_memory(&dir).unwrap();
+        update.save(&dir).unwrap();
+        assert!(Memory::read(&dir).unwrap().entries.is_empty());
+        for file in [FILE, ".selection-memory.lock"] {
+            fs::remove_file(dir.join(file)).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
 }

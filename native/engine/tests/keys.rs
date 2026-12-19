@@ -93,6 +93,118 @@ fn memory_switch_round_trips_and_clearing_preserves_preferences() {
 }
 
 #[test]
+fn memory_ranks_committed_choices_across_engines_only() {
+    let dir = DataDir::new();
+    let mut a = dir.engine();
+    let mut b = dir.engine();
+    type_keys(&mut a, "su3");
+    key(&mut a, DOWN);
+    select_popup_text(&mut a, "妳");
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    key(&mut a, ESC);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    type_keys(&mut a, "su3");
+    key(&mut a, DOWN);
+    select_popup_text(&mut a, "妳");
+    key(&mut a, BACKSPACE);
+    type_keys(&mut a, "su3");
+    assert_eq!(key(&mut a, ENTER).as_deref(), Some("你"));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    type_keys(&mut a, "su3");
+    key(&mut a, DOWN);
+    select_popup_text(&mut a, "妳");
+    type_keys(&mut a, "cl3");
+    assert_eq!(key(&mut a, ENTER).as_deref(), Some("妳好"));
+    b.refresh_mode();
+    type_keys(&mut b, "su3");
+    assert_eq!(b.view(), "妳");
+    b.toggle_auto_select();
+    assert_eq!(b.view(), "你");
+    key(&mut b, DOWN);
+    assert!(b.inline_popup().starts_with("▶ 1. 妳"));
+    b.clear();
+    b.toggle_auto_select();
+    b.toggle_memory();
+    type_keys(&mut b, "su3");
+    assert_eq!(b.view(), "你");
+    b.toggle_memory();
+    assert_eq!(b.view(), "妳");
+    b.clear_memory();
+    assert_eq!(b.view(), "你");
+    assert!(b.memory_enabled());
+}
+
+#[test]
+fn memory_clear_and_disable_protect_against_old_windows() {
+    for disable in [true, false] {
+        let dir = DataDir::new();
+        let mut a = dir.engine();
+        type_keys(&mut a, "su3cl3");
+        key(&mut a, TAB);
+        select_popup_text(&mut a, "妳好");
+        if disable {
+            juling_engine::save_memory(&dir.0, false).unwrap();
+            juling_engine::save_memory(&dir.0, true).unwrap();
+        } else {
+            juling_engine::clear_memory(&dir.0).unwrap();
+        }
+        a.refresh_mode();
+        assert_eq!(key(&mut a, ENTER).as_deref(), Some("妳好"));
+        let mut b = dir.engine();
+        type_keys(&mut b, "su3cl3");
+        assert_eq!(b.view(), "你好");
+    }
+}
+
+#[test]
+fn memory_learns_only_final_handpicked_dictionary_words() {
+    let dir = DataDir::new();
+    let mut a = dir.engine();
+    type_keys(&mut a, "su3cl3");
+    key(&mut a, TAB);
+    select_popup_text(&mut a, "妳好");
+    key(&mut a, 16);
+    type_keys(&mut a, "test");
+    assert_eq!(key(&mut a, ENTER).as_deref(), Some("妳好test"));
+    let raw = fs::read_to_string(dir.0.join("selection-memory.txt")).unwrap();
+    assert_eq!(raw.lines().count(), 2);
+    assert!(raw.ends_with("\t妳好\n"));
+    let mut b = dir.engine();
+    type_keys(&mut b, "su3cl3");
+    assert_eq!(b.view(), "妳好");
+    assert_eq!(suggestions(&b)[0], "妳好");
+    key(&mut b, DOWN);
+    assert!(b.inline_popup().starts_with("▶ 1. 妳好"));
+    select_popup_text(&mut b, "你好");
+    assert_eq!(key(&mut b, ENTER).as_deref(), Some("你好"));
+    a.refresh_mode();
+    type_keys(&mut a, "su3cl3");
+    assert_eq!(a.view(), "你好");
+    assert_eq!(suggestions(&a)[0], "你好");
+}
+
+#[test]
+fn memory_fails_closed_and_does_not_block_commits() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    let lock = fs::File::create(dir.0.join(".selection-memory.lock")).unwrap();
+    lock.try_lock().unwrap();
+    type_keys(&mut engine, "su3");
+    key(&mut engine, DOWN);
+    select_popup_text(&mut engine, "妳");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("妳"));
+    assert!(!dir.0.join("selection-memory.txt").exists());
+    drop(lock);
+    fs::write(dir.0.join("selection-memory.txt"), "on\t1\n\\O\t壞\n").unwrap();
+    engine.refresh_mode();
+    type_keys(&mut engine, "su3");
+    assert_eq!(engine.view(), "你");
+    fs::write(dir.0.join("selection-memory.txt"), "bad").unwrap();
+    juling_engine::clear_memory(&dir.0).unwrap();
+    assert!(!juling_engine::read_memory(&dir.0).unwrap());
+}
+
+#[test]
 fn contextual_homophones_stay_in_the_preview_and_commit() {
     let dir = DataDir::new();
     let mut engine = dir.engine();
@@ -119,6 +231,8 @@ fn manual_choice_wins_and_auto_selection_is_remembered() {
     type_keys(&mut first, "vu. ");
     assert_eq!(key(&mut first, ENTER).as_deref(), Some("明天在修"));
     type_keys(&mut first, "au/6wu0 y94vu. ");
+    assert_eq!(first.view(), "明天在修");
+    first.clear_memory();
     assert_eq!(first.view(), "明天再修");
     first.toggle_auto_select();
     assert_eq!(first.view(), "明天在修");
@@ -135,7 +249,8 @@ fn manual_choice_wins_and_auto_selection_is_remembered() {
         fs::read_to_string(dir.0.join("autoselect.txt")).unwrap(),
         "on"
     );
-    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    assert!(dir.0.join("selection-memory.txt").exists());
+    assert!(!dir.0.join("phrases.txt").exists());
 }
 
 #[test]
@@ -544,7 +659,11 @@ fn completed_readings_offer_replacements_and_continuations_without_committing() 
     assert_preedit(&engine, "你好嗎", 2, 3);
     key(&mut engine, ESC);
     assert_eq!(key(&mut engine, ENTER).as_deref(), Some("你好嗎"));
-    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    let mut next = dir.engine();
+    type_keys(&mut next, "su3cl3");
+    assert_eq!(suggestions(&next)[0], "你好嗎");
+    assert!(!dir.0.join("phrases.txt").exists());
+    assert!(dir.0.join("selection-memory.txt").exists());
 }
 
 #[test]

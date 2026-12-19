@@ -119,6 +119,7 @@ impl Packet {
 
 fn serve_session(pipe: Channel, parent: Handle, build: [u32; 3]) -> Result<()> {
     let mut engine = Engine::new(juling_engine::library::user_dir().ok_or(E_FAIL)?);
+    engine.start_memory_writer();
     let popup = Popup::default();
     let mut view = engine.view();
     let mut response = Packet::new();

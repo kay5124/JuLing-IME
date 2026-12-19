@@ -92,6 +92,7 @@ pub struct Engine {
     prediction_cursor: Option<usize>,
     phrases: Option<Picker>,
     notice: Option<String>,
+    writer: Option<std::sync::mpsc::SyncSender<memory::Update>>,
 }
 
 impl Engine {
@@ -113,7 +114,7 @@ impl Engine {
             false
         });
         let mut composition = Composition::default();
-        composition.memory = memory::Memory::read(&dir).unwrap_or_default();
+        composition.memory = memory::Memory::load(&dir);
         composition.auto_select = auto_select;
         let mixed_input = load_switch(&dir, MIXED_INPUT_FILE, "混打", &mut notice);
         let prediction = load_switch(&dir, PREDICTION_FILE, "預測", &mut notice);
@@ -131,6 +132,7 @@ impl Engine {
             prediction_cursor: None,
             phrases: None,
             notice,
+            writer: None,
         }
     }
 
@@ -364,7 +366,11 @@ impl Engine {
     }
 
     fn reload_memory(&mut self) {
-        self.composition.memory = memory::Memory::read(&self.dir).unwrap_or_default();
+        self.composition
+            .reload_memory(memory::Memory::load(&self.dir));
+        if self.prediction_cursor.is_none() {
+            self.predictions.take();
+        }
     }
 
     pub fn memory_enabled(&self) -> bool {
@@ -514,11 +520,41 @@ impl Engine {
         }
     }
 
+    pub fn start_memory_writer(&mut self) {
+        let dir = self.dir.clone();
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<memory::Update>(16);
+        if std::thread::Builder::new()
+            .name("selection-memory".into())
+            .spawn(move || {
+                for update in receiver {
+                    for _ in 0..8 {
+                        match update.save(&dir) {
+                            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                                std::thread::sleep(std::time::Duration::from_millis(5))
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+            })
+            .is_ok()
+        {
+            self.writer = Some(sender);
+        }
+    }
+
     fn commit(&mut self, punctuation: Option<&str>) -> String {
         if !self.composition.pending.is_empty() {
             self.composition.finish_syllable(0);
         }
         let mut text = self.composition.display();
+        if let Some(update) = self.composition.learn() {
+            if let Some(writer) = &self.writer {
+                let _ = writer.try_send(update);
+            } else {
+                let _ = update.save(&self.dir);
+            }
+        }
         if let Some(punctuation) = punctuation {
             text.push_str(punctuation);
         }

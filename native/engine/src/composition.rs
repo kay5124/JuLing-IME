@@ -28,6 +28,7 @@ pub struct Composition {
     pub pending: Syllable,
     syllables: Vec<[u8; 2]>,
     fixed: Vec<Word>,
+    selected: Vec<Word>,
     cursor: usize,
 }
 
@@ -65,6 +66,7 @@ impl Composition {
     }
 
     fn insert_word(&mut self, keys: &[[u8; 2]], text: &'static str) {
+        self.shift_selected(keys.len());
         let start = self.cursor;
         let end = start + keys.len();
         if let Some(index) = self
@@ -109,7 +111,27 @@ impl Composition {
                     continue;
                 }
                 let text: String = path[i..].iter().map(|word| word.text).collect();
-                let items = dictionary::completed(&text, &self.syllables[start..]);
+                let keys = &self.syllables[start..];
+                let mut items = dictionary::completed(&text, keys);
+                if self.memory.enabled {
+                    items.sort_by_cached_key(|item| {
+                        let mut full = keys.as_flattened().to_vec();
+                        full.extend_from_slice(item.append.as_flattened());
+                        self.memory.get(&full) != Some(item.text)
+                    });
+                }
+                if let Some(preferred) = self.memory.get(keys.as_flattened()) {
+                    items.retain(|p| p.text != preferred);
+                    items.insert(
+                        0,
+                        Prediction {
+                            text: preferred,
+                            replace: keys.len(),
+                            append: &[],
+                        },
+                    );
+                    items.truncate(candidates::PAGE_SIZE);
+                }
                 if !items.is_empty() {
                     return items;
                 }
@@ -137,8 +159,43 @@ impl Composition {
             span: start..self.cursor,
             text: item.text,
         };
+        self.record_choice(&word);
         self.fixed
             .extend(word.span.clone().filter_map(|i| word.character(i)));
+    }
+
+    fn shift_selected(&mut self, len: usize) {
+        self.selected.retain_mut(|word| {
+            if word.span.start >= self.cursor {
+                word.span.start += len;
+                word.span.end += len;
+            }
+            word.span.end <= self.cursor || word.span.start > self.cursor
+        });
+    }
+
+    fn record_choice(&mut self, chosen: &Word) {
+        self.selected.retain(|word| {
+            word.span.end <= chosen.span.start || word.span.start >= chosen.span.end
+        });
+        if self.memory.enabled {
+            self.selected.push(chosen.clone());
+        }
+    }
+
+    pub fn reload_memory(&mut self, memory: crate::memory::Memory) {
+        if !memory.enabled || self.memory.generation != memory.generation {
+            self.selected.clear();
+        }
+        self.memory = memory;
+    }
+
+    pub fn learn(&mut self) -> Option<crate::memory::Update> {
+        self.memory.learn(
+            self.selected
+                .drain(..)
+                .map(|word| (self.syllables[word.span].as_flattened().to_vec(), word.text)),
+        )
     }
 
     pub fn insert_component(&mut self, group: usize, value: u16) {
@@ -151,6 +208,7 @@ impl Composition {
             return false;
         }
         self.pending.clear();
+        self.shift_selected(1);
         self.fixed.retain_mut(|word| {
             if word.span.start >= self.cursor {
                 word.span.start += 1;
@@ -169,16 +227,18 @@ impl Composition {
         }
         self.cursor -= 1;
         self.syllables.remove(self.cursor);
-        self.fixed.retain_mut(|word| {
-            if word.span.contains(&self.cursor) {
-                return false;
-            }
-            if word.span.start > self.cursor {
-                word.span.start -= 1;
-                word.span.end -= 1;
-            }
-            true
-        });
+        for words in [&mut self.selected, &mut self.fixed] {
+            words.retain_mut(|word| {
+                if word.span.contains(&self.cursor) {
+                    return false;
+                }
+                if word.span.start > self.cursor {
+                    word.span.start -= 1;
+                    word.span.end -= 1;
+                }
+                true
+            });
+        }
     }
 
     pub fn move_cursor(&mut self, forward: bool) {
@@ -260,6 +320,18 @@ impl Composition {
             }
             choices.insert(0, current);
         }
+        if let Some(index) =
+            choices.iter().rposition(|word| {
+                !self.fixed.iter().any(|fixed| {
+                    fixed.span.end > word.span.start && fixed.span.start < word.span.end
+                }) && self
+                    .memory
+                    .get(self.syllables[word.span.clone()].as_flattened())
+                    == Some(word.text)
+            })
+        {
+            choices[..=index].rotate_right(1);
+        }
         Candidates {
             words: choices,
             cursor: 0,
@@ -273,6 +345,7 @@ impl Composition {
         let Some(chosen) = choices.words.get(index) else {
             return false;
         };
+        self.record_choice(chosen);
         if chosen.span.len() == 1 {
             let mut fixed = Vec::new();
             for word in self.best_path() {
@@ -362,7 +435,7 @@ impl Composition {
             end = step.start;
         }
         result.reverse();
-        if self.auto_select && result.len() > 1 {
+        if self.auto_select {
             self.rerank(&mut result);
         }
         result
@@ -378,7 +451,11 @@ impl Composition {
             let left = i.checked_sub(1).map(|j| words[j].text).unwrap_or_default();
             let right = words.get(i + 1).map(|w| w.text).unwrap_or_default();
             let key = self.syllables[word.span.clone()].as_flattened();
-            if let Some(text) = crate::context::select(key, left, right) {
+            if let Some(text) = self
+                .memory
+                .get(key)
+                .or_else(|| crate::context::select(key, left, right))
+            {
                 words[i].text = text;
             }
         }

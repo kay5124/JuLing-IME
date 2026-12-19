@@ -204,8 +204,13 @@ fn upgrade_without_restarting_host() {
     assert_eq!(press(&mut rt, 9), None);
     assert_eq!(press(&mut rt, 13), None);
     let adopted = rt.preedit().unwrap().text;
-    assert_ne!(adopted, "你好");
+    assert_eq!(adopted, "妳好");
     assert_eq!(press(&mut rt, 13), Some(adopted));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !dir.join("selection-memory.txt").exists() {
+        assert!(Instant::now() < deadline, "選字記憶未寫入");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     rt.switch(&current, "1.0.99");
     assert_eq!(
         first,
@@ -221,6 +226,19 @@ fn upgrade_without_restarting_host() {
         .is_err());
     assert_ne!(first, second);
     assert_eq!(rt.version(), "1.0.99");
+    for vk in [83, 85, 51, 67, 76, 51] {
+        assert_eq!(press(&mut rt, vk), None);
+    }
+    assert_eq!(rt.preedit().unwrap().text, "妳好");
+    rt.clear();
+    juling_engine::clear_memory(&dir).unwrap();
+    rt.refresh_mode();
+    for vk in [83, 85, 51, 67, 76, 51] {
+        assert_eq!(press(&mut rt, vk), None);
+    }
+    assert_eq!(rt.preedit().unwrap().text, "你好");
+    rt.clear();
+    println!("選字記憶跨引擎套用與清除成功");
     rt.switch(&current, BUILD);
     assert_eq!(pid(&rt), second);
     rt.change(Engine::toggle_width);
@@ -264,7 +282,14 @@ fn upgrade_without_restarting_host() {
         std::process::id()
     );
     drop(rt);
-    for name in ["phrases.txt", "width.txt", "mode.txt", "horizontal.txt"] {
+    for name in [
+        "phrases.txt",
+        "width.txt",
+        "mode.txt",
+        "horizontal.txt",
+        "selection-memory.txt",
+        ".selection-memory.lock",
+    ] {
         std::fs::remove_file(dir.join(name)).unwrap();
     }
     std::fs::remove_dir(&dir).unwrap();
