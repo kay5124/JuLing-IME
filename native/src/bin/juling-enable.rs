@@ -163,6 +163,18 @@ unsafe fn cleanup_on_login(schedule: bool) -> Result<()> {
     result
 }
 
+fn finish_switch(
+    make_default: impl FnOnce() -> Result<()>,
+    activate: impl FnOnce() -> Result<()>,
+    schedule_cleanup: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let saved = make_default();
+    activate()?;
+    saved?;
+    let _ = schedule_cleanup();
+    Ok(())
+}
+
 unsafe fn configure(action: Action) -> Result<()> {
     let list = profiles()?;
     if action == Action::Check {
@@ -188,16 +200,23 @@ unsafe fn configure(action: Action) -> Result<()> {
     let set_default: InstallTip = std::mem::transmute(address);
     install(id, 0).ok()?;
     check_enabled(&list)?;
-    switch_session(&list)?;
-    set_default(id, 0).ok()?;
-    list.SetDefaultLanguageProfile(LANG, &CLASS, &PROFILE)?;
-    if !is_default(&list)? {
-        return Err(E_FAIL.into());
-    }
-    if legacy_enabled(&list) {
-        cleanup_on_login(true)?;
-    }
-    Ok(())
+    finish_switch(
+        || {
+            set_default(id, 0).ok()?;
+            list.SetDefaultLanguageProfile(LANG, &CLASS, &PROFILE)?;
+            if !is_default(&list)? {
+                return Err(E_FAIL.into());
+            }
+            Ok(())
+        },
+        || switch_session(&list),
+        || {
+            if legacy_enabled(&list) {
+                cleanup_on_login(true)?;
+            }
+            Ok(())
+        },
+    )
 }
 
 unsafe fn run(action: Action) -> Result<()> {
@@ -232,6 +251,31 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+#[test]
+fn default_and_activation_are_independent_and_cleanup_is_optional() {
+    use std::cell::Cell;
+    for (save, activate) in [(true, false), (false, true), (false, false), (true, true)] {
+        let stage = Cell::new(0);
+        let result = finish_switch(
+            || {
+                stage.set(1);
+                save.then_some(()).ok_or_else(|| E_FAIL.into())
+            },
+            || {
+                assert_eq!(stage.get(), 1);
+                stage.set(2);
+                activate.then_some(()).ok_or_else(|| E_FAIL.into())
+            },
+            || {
+                stage.set(3);
+                Err(E_FAIL.into())
+            },
+        );
+        assert_eq!(stage.get(), if save && activate { 3 } else { 2 });
+        assert_eq!(result.is_ok(), save && activate);
     }
 }
 
