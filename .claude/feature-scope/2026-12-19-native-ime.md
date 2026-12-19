@@ -12,11 +12,11 @@
 - 安裝器使用 Inno Setup，獨立 GUID，解除安裝保留使用者檔案。系統輸入法切換由使用者決定。
 
 ## 派工與影響
-- [ ] 引擎包 native/engine/，獨立測試注音、詞庫、簡繁、話術和檔案讀回。
-- [ ] 主執行者 native/src/、native/Cargo.toml、native/Cargo.lock，TSF、文字插入、候選、選單與註冊。
-- [ ] 主執行者 installer/、README.md、.claude/land-check，打包與檢查。
+- [x] 引擎包 native/engine/，獨立測試注音、詞庫、簡繁、話術和檔案讀回。
+- [x] 主執行者 native/src/、native/Cargo.toml、native/Cargo.lock，TSF、文字插入、候選、選單與註冊。
+- [x] 主執行者 installer/、README.md、.claude/land-check，打包與檢查。
 - [-] 不做：資料庫、網路與帳號流程，沿用每位使用者的本機檔案。
 ## 邊界
-不在開發機註冊 DLL 或修改系統輸入法。以隔離 COM 和按鍵測試驗收，說明未驗證的桌面項目。
+不在開發機註冊 DLL 或修改系統輸入法。以隔離 COM 和按鍵測試驗收，說明未驗證的桌面項目。依追加需求參考 ReplyNest 的焦點保護，完成後發布 GitHub 公開原始碼與 EXE。
 ## 舊旗標盤點
 舊版 src/ime.js、src/storage.js 讀寫簡繁偏好，沒有資料庫旗標。原生版沿用格式，不移除舊版。

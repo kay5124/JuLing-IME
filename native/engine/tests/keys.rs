@@ -60,6 +60,19 @@ fn type_keys(engine: &mut Engine, text: &str) {
 }
 
 #[test]
+fn switching_between_two_open_programs_refreshes_the_saved_mode() {
+    let dir = DataDir::new();
+    let mut chat = dir.engine();
+    let mut editor = dir.engine();
+    chat.toggle();
+    editor.refresh_mode();
+    assert!(editor.simplified());
+    editor.toggle();
+    chat.refresh_mode();
+    assert!(!chat.simplified());
+}
+
+#[test]
 fn types_standard_bopomofo_and_selects_dictionary_phrases() {
     let dir = DataDir::new();
     let mut engine = dir.engine();

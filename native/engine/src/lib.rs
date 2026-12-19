@@ -154,6 +154,13 @@ impl Engine {
         self.simplified
     }
 
+    pub fn refresh_mode(&mut self) {
+        match storage::read_mode(&self.dir) {
+            Ok(mode) => self.simplified = mode,
+            Err(_) => self.notice = Some("無法讀取小麥簡繁設定".into()),
+        }
+    }
+
     pub fn toggle(&mut self) {
         let mode = !self.simplified;
         match storage::save_mode(&self.dir, mode) {

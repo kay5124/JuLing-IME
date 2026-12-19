@@ -1,0 +1,352 @@
+use super::*;
+use crate::{
+    edit::{self, Target},
+    menu::Menu,
+    popup::Popup,
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    rc::Rc,
+};
+use wheat_engine::Engine;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+
+pub struct State {
+    pub engine: RefCell<Engine>,
+    pub english: Cell<bool>,
+    pub popup: Popup,
+    pub origin: RefCell<Option<Target>>,
+    pub epoch: Cell<u64>,
+    pub pending: Cell<bool>,
+    pub queue: RefCell<VecDeque<Key>>,
+    pub client: Cell<u32>,
+    pub manager: RefCell<Option<ITfThreadMgr>>,
+    pub sink: RefCell<Option<ITfLangBarItemSink>>,
+}
+
+impl State {
+    pub fn reset(&self) {
+        self.epoch.set(self.epoch.get().wrapping_add(1));
+        self.pending.set(false);
+        self.queue.borrow_mut().clear();
+        self.origin.take();
+        if let Ok(mut e) = self.engine.try_borrow_mut() {
+            e.clear();
+        }
+        self.popup.hide();
+    }
+
+    pub fn update_icon(&self) {
+        let sink = self.sink.borrow().clone();
+        if let Some(sink) = sink {
+            unsafe {
+                let _ = sink.OnUpdate(TF_LBI_TEXT | TF_LBI_ICON);
+            }
+        }
+    }
+
+    pub fn change_language(&self) {
+        self.english.set(!self.english.get());
+        self.update_icon();
+    }
+
+    pub fn toggle(&self) {
+        let Ok(mut engine) = self.engine.try_borrow_mut() else {
+            return;
+        };
+        engine.toggle();
+        let view = engine.view();
+        drop(engine);
+        self.update_icon();
+        if !view.is_empty() {
+            self.popup.show(&view, None)
+        }
+    }
+
+    pub fn edit(&self) {
+        self.reset();
+        if self.engine.borrow().edit().is_err() {
+            self.popup
+                .show("無法開啟話術檔，請確認使用者資料夾權限", None);
+        }
+    }
+}
+
+#[implement(ITfTextInputProcessorEx, ITfKeyEventSink, ITfThreadMgrEventSink)]
+pub struct Tip {
+    _life: Lifetime,
+    state: Rc<State>,
+    menu: RefCell<Option<ITfLangBarItem>>,
+    cookie: Cell<Option<u32>>,
+    shift: Cell<bool>,
+    secure: Cell<bool>,
+    swallow_up: Cell<Option<u16>>,
+}
+
+impl Tip {
+    pub fn new() -> Self {
+        let dir = std::env::var_os("APPDATA")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| std::path::PathBuf::from(r"\\.\NUL"))
+            .join("PIME")
+            .join("Wheat");
+        Self {
+            _life: Lifetime::new(),
+            state: Rc::new(State {
+                engine: RefCell::new(Engine::new(dir)),
+                english: Cell::new(false),
+                popup: Popup::default(),
+                origin: RefCell::default(),
+                epoch: Cell::new(0),
+                pending: Cell::new(false),
+                queue: RefCell::default(),
+                client: Cell::new(0),
+                manager: RefCell::default(),
+                sink: RefCell::default(),
+            }),
+            menu: RefCell::default(),
+            cookie: Cell::default(),
+            shift: Cell::default(),
+            secure: Cell::default(),
+            swallow_up: Cell::default(),
+        }
+    }
+}
+
+impl ITfTextInputProcessor_Impl for Tip_Impl {
+    fn Activate(&self, tm: Ref<ITfThreadMgr>, id: u32) -> Result<()> {
+        let tm = tm.ok()?;
+        if self.state.manager.borrow().is_some() {
+            return Err(E_UNEXPECTED.into());
+        }
+        let keymgr: ITfKeystrokeMgr = tm.cast()?;
+        let keys: ITfKeyEventSink = self.to_interface();
+        let events: ITfThreadMgrEventSink = self.to_interface();
+        unsafe {
+            keymgr.AdviseKeyEventSink(id, &keys, true)?;
+            self.state.client.set(id);
+            self.state.manager.replace(Some(tm.clone()));
+            if let Ok(src) = tm.cast::<ITfSource>() {
+                self.cookie
+                    .set(src.AdviseSink(&ITfThreadMgrEventSink::IID, &events).ok());
+            }
+            if let Ok(bar) = tm.cast::<ITfLangBarItemMgr>() {
+                let menu: ITfLangBarItemButton = Menu::new(self.state.clone()).into();
+                let item: ITfLangBarItem = menu.cast()?;
+                if bar.AddItem(&item).is_ok() {
+                    self.menu.replace(Some(item));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn Deactivate(&self) -> Result<()> {
+        self.cancel();
+        let Some(tm) = self.state.manager.take() else {
+            return Ok(());
+        };
+        unsafe {
+            if let (Some(menu), Ok(bar)) = (self.menu.take(), tm.cast::<ITfLangBarItemMgr>()) {
+                let _ = bar.RemoveItem(&menu);
+            }
+            self.state.sink.take();
+            if let (Some(cookie), Ok(src)) = (self.cookie.take(), tm.cast::<ITfSource>()) {
+                let _ = src.UnadviseSink(cookie);
+            }
+            tm.cast::<ITfKeystrokeMgr>()?
+                .UnadviseKeyEventSink(self.state.client.replace(0))
+        }
+    }
+}
+
+impl ITfTextInputProcessorEx_Impl for Tip_Impl {
+    fn ActivateEx(&self, tm: Ref<ITfThreadMgr>, id: u32, flags: u32) -> Result<()> {
+        self.secure.set(flags & TF_TMF_SECUREMODE != 0);
+        self.Activate(tm, id)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Key {
+    pub vk: u16,
+    pub shift: bool,
+    pub ctrl: bool,
+    other: bool,
+}
+impl Key {
+    fn read(w: WPARAM) -> Self {
+        let down = |vk| unsafe { GetKeyState(vk) < 0 };
+        Self {
+            vk: w.0 as u16,
+            shift: down(16),
+            ctrl: down(17),
+            other: down(18) || down(91) || down(92),
+        }
+    }
+    fn editor(self) -> bool {
+        self.ctrl && self.shift && self.vk == 186
+    }
+    fn toggle(self) -> bool {
+        self.ctrl && self.shift && self.vk == 71
+    }
+    fn shift_key(self) -> bool {
+        matches!(self.vk, 16 | 160 | 161)
+    }
+}
+
+impl Tip_Impl {
+    fn cancel(&self) {
+        self.shift.set(false);
+        self.swallow_up.set(None);
+        self.state.reset();
+    }
+
+    fn interested(&self, ctx: &ITfContext, k: Key) -> bool {
+        if self.secure.get() || k.other || edit::blocked(ctx) {
+            return false;
+        }
+        if k.toggle() || k.editor() {
+            return true;
+        }
+        if self.state.english.get() {
+            return false;
+        }
+        if self.state.pending.get() && matches!(k.vk, 8 | 9 | 13 | 27 | 32 | 33..=40) {
+            return true;
+        }
+        self.state
+            .engine
+            .try_borrow()
+            .is_ok_and(|e| e.wants(k.vk, k.shift, k.ctrl))
+    }
+}
+
+impl ITfKeyEventSink_Impl for Tip_Impl {
+    fn OnSetFocus(&self, foreground: BOOL) -> Result<()> {
+        if !foreground.as_bool() {
+            self.cancel()
+        } else {
+            if let Ok(mut engine) = self.state.engine.try_borrow_mut() {
+                engine.refresh_mode();
+            }
+            self.state.update_icon();
+        }
+        Ok(())
+    }
+    fn OnTestKeyDown(&self, ctx: Ref<ITfContext>, w: WPARAM, l: LPARAM) -> Result<BOOL> {
+        let k = Key::read(w);
+        if k.shift_key() {
+            if l.0 & (1 << 30) == 0 {
+                self.shift.set(
+                    !k.ctrl
+                        && !k.other
+                        && !self.secure.get()
+                        && self.state.origin.borrow().is_none(),
+                );
+            }
+            return Ok(false.into());
+        }
+        self.shift.set(false);
+        let Some(ctx) = ctx.as_ref() else {
+            self.cancel();
+            return Ok(false.into());
+        };
+        if self
+            .state
+            .origin
+            .borrow()
+            .as_ref()
+            .is_some_and(|old| !old.matches(ctx))
+        {
+            self.cancel();
+        }
+        let wants = self.interested(ctx, k);
+        if !wants && !matches!(k.vk, 17 | 162 | 163) && self.state.origin.borrow().is_some() {
+            self.cancel()
+        }
+        Ok(wants.into())
+    }
+    fn OnKeyDown(&self, ctx: Ref<ITfContext>, w: WPARAM, l: LPARAM) -> Result<BOOL> {
+        let ctx = ctx.ok()?;
+        let k = Key::read(w);
+        if self
+            .state
+            .origin
+            .borrow()
+            .as_ref()
+            .is_some_and(|old| !old.matches(ctx))
+        {
+            self.cancel();
+            return Ok(true.into());
+        }
+        if !self.interested(ctx, k) {
+            return Ok(false.into());
+        }
+        let repeat = l.0 & (1 << 30) != 0;
+        if repeat && (k.editor() || k.toggle() || k.vk == 13 || k.vk == 186) {
+            return Ok(true.into());
+        }
+        self.swallow_up.set(Some(k.vk));
+        if k.editor() {
+            self.state.edit();
+            return Ok(true.into());
+        }
+        if k.toggle() {
+            self.state.toggle();
+            return Ok(true.into());
+        }
+        if self.state.pending.get() {
+            if k.vk == 27 || self.state.queue.borrow().len() >= 32 {
+                self.cancel()
+            } else {
+                self.state.queue.borrow_mut().push_back(k)
+            }
+            return Ok(true.into());
+        }
+        let active = self.state.origin.borrow().is_some();
+        let result = edit::request(self.state.clone(), ctx, k);
+        if result.is_err() {
+            self.cancel();
+            return Ok(active.into());
+        }
+        Ok(result?.into())
+    }
+    fn OnTestKeyUp(&self, _: Ref<ITfContext>, w: WPARAM, _: LPARAM) -> Result<BOOL> {
+        Ok(((Key::read(w).shift_key() && self.shift.get())
+            || self.swallow_up.get() == Some(w.0 as u16))
+        .into())
+    }
+    fn OnKeyUp(&self, _: Ref<ITfContext>, w: WPARAM, _: LPARAM) -> Result<BOOL> {
+        if Key::read(w).shift_key() && self.shift.replace(false) {
+            self.state.change_language();
+            return Ok(true.into());
+        }
+        Ok((self.swallow_up.take() == Some(w.0 as u16)).into())
+    }
+    fn OnPreservedKey(&self, _: Ref<ITfContext>, _: *const GUID) -> Result<BOOL> {
+        Ok(false.into())
+    }
+}
+
+impl ITfThreadMgrEventSink_Impl for Tip_Impl {
+    fn OnInitDocumentMgr(&self, _: Ref<ITfDocumentMgr>) -> Result<()> {
+        Ok(())
+    }
+    fn OnUninitDocumentMgr(&self, _: Ref<ITfDocumentMgr>) -> Result<()> {
+        Ok(())
+    }
+    fn OnSetFocus(&self, _: Ref<ITfDocumentMgr>, _: Ref<ITfDocumentMgr>) -> Result<()> {
+        self.cancel();
+        Ok(())
+    }
+    fn OnPushContext(&self, _: Ref<ITfContext>) -> Result<()> {
+        self.cancel();
+        Ok(())
+    }
+    fn OnPopContext(&self, _: Ref<ITfContext>) -> Result<()> {
+        self.cancel();
+        Ok(())
+    }
+}

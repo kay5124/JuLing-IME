@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
-npm run check
-if [[ -f node_modules/PIME/node/node.exe ]]; then
-  node tests/run-pime.cjs
+if [[ ! -f vendor/McBopomofoWeb/src/McBopomofo/WebData.ts ]]; then
+  echo '缺少詞庫，請執行 git submodule update --init --recursive'
+  exit 1
 fi
-npm run pack:windows
+powershell.exe -NonInteractive -NoProfile -File installer/build.ps1
+if [[ -d vendor/McBopomofoWeb/node_modules/webpack ]]; then
+  npm run check
+  if [[ -f node_modules/PIME/node/node.exe ]]; then
+    node tests/run-pime.cjs
+  fi
+  npm run pack:windows
+fi

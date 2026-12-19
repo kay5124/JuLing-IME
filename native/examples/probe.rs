@@ -1,0 +1,77 @@
+use std::{ffi::c_void, path::PathBuf};
+use windows::{
+    core::*,
+    Win32::{
+        Foundation::*,
+        System::{Com::*, LibraryLoader::*},
+        UI::TextServices::*,
+    },
+};
+
+fn main() -> Result<()> {
+    let base =
+        PathBuf::from(std::env::var_os("WHEAT_TEST_DIR").expect("isolated test folder required"));
+    assert!(base.is_absolute() && !base.exists());
+    std::fs::create_dir_all(&base).unwrap();
+    std::env::set_var("APPDATA", &base);
+    let class = GUID::from_u128(0x8bf77cca_4f46_4b48_a3af_28a42a7df711);
+    let dll = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("wheat_tip.dll");
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let module = LoadLibraryW(&HSTRING::from(dll.as_os_str()))?;
+        for name in [s!("DllRegisterServer"), s!("DllUnregisterServer")] {
+            assert!(GetProcAddress(module, name).is_some());
+        }
+        type GetClass =
+            unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
+        type Unload = unsafe extern "system" fn() -> HRESULT;
+        let create: GetClass =
+            std::mem::transmute(GetProcAddress(module, s!("DllGetClassObject")).unwrap());
+        let unload: Unload =
+            std::mem::transmute(GetProcAddress(module, s!("DllCanUnloadNow")).unwrap());
+        assert_eq!(unload(), S_OK);
+        let tm: ITfThreadMgr = CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)?;
+        let mut client = 0;
+        tm.cast::<ITfThreadMgrEx>()?
+            .ActivateEx(&mut client, TF_TMAE_NOACTIVATETIP)
+            .expect("activate private TSF manager");
+        for cycle in 0..3 {
+            let mut raw = std::ptr::null_mut();
+            create(&class, &IClassFactory::IID, &mut raw).ok()?;
+            let factory = IClassFactory::from_raw(raw);
+            let tip: ITfTextInputProcessor = factory.CreateInstance(None)?;
+            let _: ITfTextInputProcessorEx = tip.cast()?;
+            let keys: ITfKeyEventSink = tip.cast()?;
+            let _: ITfThreadMgrEventSink = tip.cast()?;
+            if cycle == 0 {
+                let document = tm.CreateDocumentMgr()?;
+                let mut context = None;
+                let mut cookie = 0;
+                document.CreateContext(client, 0, None, &mut context, &mut cookie)?;
+                let ctx = context.unwrap();
+                document.Push(&ctx)?;
+                assert!(keys.OnTestKeyDown(&ctx, WPARAM(0xba), LPARAM(0))?.as_bool());
+                assert!(!keys.OnTestKeyDown(&ctx, WPARAM(13), LPARAM(0))?.as_bool());
+                keys.OnSetFocus(false)?;
+                document.Pop(TF_POPF_ALL)?;
+            }
+            assert_eq!(unload(), S_FALSE);
+        }
+        tm.Deactivate().expect("deactivate private TSF manager");
+        drop(tm);
+        assert_eq!(unload(), S_OK);
+        FreeLibrary(module)?;
+        CoUninitialize();
+    }
+    println!(
+        "{}-bit COM factory, TSF document, key filtering and unload OK",
+        usize::BITS
+    );
+    Ok(())
+}
