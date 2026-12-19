@@ -149,12 +149,9 @@ impl Engine {
             self.append_notice(&mut view);
             return view;
         }
-        let mut view =
-            conversion::output(&self.composition.display(), self.simplified).into_owned();
+        let mut view = self.composition.display();
         if let Some(choices) = &self.candidates {
-            candidates::append_page(&mut view, &choices.words, choices.cursor, |word| {
-                conversion::output(word.text, self.simplified).into_owned()
-            });
+            candidates::append_page(&mut view, &choices.words, choices.cursor, |word| word.text);
         }
         self.append_notice(&mut view);
         view

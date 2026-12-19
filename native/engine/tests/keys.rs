@@ -207,27 +207,37 @@ fn backspace_cancel_and_punctuation_preserve_text() {
 
 #[cfg(windows)]
 #[test]
-fn simplified_updates_active_composition_and_is_persisted() {
+fn simplified_converts_only_committed_text_and_is_persisted() {
     let dir = DataDir::new();
     let mut engine = dir.engine();
     type_keys(&mut engine, "5j/ eji6");
     assert!(engine.wants(b'G'.into(), true, true));
     assert_eq!(engine.press(b'G'.into(), true, true), None);
     assert!(engine.simplified());
-    assert_eq!(engine.view(), "中国");
+    assert_eq!(engine.view(), "中國");
     key(&mut engine, DOWN);
-    assert!(engine
-        .view()
+    let page = engine.view();
+    assert!(!page.contains('国'));
+    let choice = page
         .lines()
         .skip(1)
-        .any(|line| line.contains('国')));
-    assert!(engine.view().lines().all(|line| !line.contains('國')));
+        .position(|line| line.ends_with('國'))
+        .expect("國 or 中國 in the first page");
+    engine.toggle();
+    assert_eq!(engine.view(), page);
+    engine.toggle();
+    assert_eq!(key(&mut engine, b'1' as u16 + choice as u16), None);
+    assert_eq!(engine.view(), "中國");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("中国"));
     assert_eq!(
         fs::read_to_string(dir.0.join("mode.txt")).unwrap(),
         "simplified"
     );
     let mut reopened = dir.engine();
     assert!(reopened.simplified());
+    type_keys(&mut reopened, "5j/ eji6");
+    assert_eq!(reopened.view(), "中國");
+    assert_eq!(reopened.press(0xBC, true, false).as_deref(), Some("中国，"));
     reopened.toggle();
     assert!(!dir.engine().simplified());
 }

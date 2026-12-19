@@ -24,11 +24,11 @@ pub fn page_start(cursor: usize) -> usize {
     cursor - cursor % PAGE_SIZE
 }
 
-pub fn append_page<T>(
+pub fn append_page<T, S: std::fmt::Display>(
     out: &mut String,
     choices: &[T],
     cursor: usize,
-    mut label: impl FnMut(&T) -> String,
+    mut label: impl FnMut(&T) -> S,
 ) {
     let start = page_start(cursor);
     for (index, entry) in choices.iter().skip(start).take(PAGE_SIZE).enumerate() {

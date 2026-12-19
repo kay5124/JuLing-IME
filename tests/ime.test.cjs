@@ -42,7 +42,7 @@ function client() {
   return {call, key, type};
 }
 
-test("首次繁體，鍵盤切簡體，候選與輸出一致，重開保留且可從選單切回", () => {
+test("切簡體後仍以繁體組字選字，提交才轉簡體，重開保留且可切回", () => {
   const a = client();
   a.type("5j4up ");
   assert.equal(a.key(13).commitString, "注音");
@@ -52,8 +52,10 @@ test("首次繁體，鍵盤切簡體，候選與輸出一致，重開保留且�
   assert.equal(a.key(13).commitString, "中國");
   assert.ok(a.key("g", [16,17], false, 7).return);
   const b = client();
-  assert.equal(b.type("5j/ eji6").compositionString, "中国");
-  assert.ok(b.key(40).candidateList.some(s => s.includes("国")));
+  assert.equal(b.type("5j/ eji6").compositionString, "中國");
+  const candidates = b.key(40).candidateList;
+  assert.ok(candidates.some(s => s.includes("國")));
+  assert.ok(candidates.every(s => !s.includes("国")));
   b.key(27);
   b.call("onCompositionTerminated");
   b.type("5j/ eji6");
@@ -141,8 +143,8 @@ test("PIME 無編輯工作階段的選單、Shift 放開事件，及初次叫出
   const toggle = a.call("onMenu").return.find(x => x.text.includes("簡繁模式"));
   assert.equal(a.call("onCommand", {id: toggle.id}).showMessage, undefined);
   assert.match(b.call("onMenu").return[0].text, /簡體/);
-  assert.equal(b.type("5j/ eji6").compositionString, "中国");
-  b.key(13);
+  assert.equal(b.type("5j/ eji6").compositionString, "中國");
+  assert.equal(b.key(13).commitString, "中国");
   a.call("onCommand", {id: toggle.id});
   a.key(16, [16]);
   assert.equal(a.call("filterKeyUp", {keyCode: 16}).showMessage, undefined);

@@ -1,4 +1,5 @@
 const path = require("path");
+const { tw2cn } = require("chinese_convert");
 const { InputController } = require("../vendor/McBopomofoWeb/src/McBopomofo/InputController");
 const { KeyFromKeyboardEvent } = require("../vendor/McBopomofoWeb/src/pime_keys");
 const PhrasePicker = require("./phrases");
@@ -19,7 +20,7 @@ class Session {
     this.ui = empty();
     this.engine = new InputController({
       reset: () => { this.ui = empty(); },
-      commitString: text => { this.ui.commitString += text; },
+      commitString: text => { this.ui.commitString += this.simplified ? tw2cn(text) : text; },
       update: json => {
         const state = JSON.parse(json);
         const compositionString = state.composingBuffer.map(part => part.text).join("");
@@ -49,11 +50,6 @@ class Session {
     this.shift = false;
   }
 
-  setMode(simplified) {
-    this.simplified = simplified;
-    this.engine.setChineseConversionEnabled(simplified);
-  }
-
   buttons(add = false) {
     const image = icon(!this.open ? "close" : this.english ? "eng" : this.simplified ? "simC" : "traC");
     const items = [{id: "switch-lang", icon: image, commandId: commands.language, tooltip: "中英文切換"}];
@@ -75,7 +71,7 @@ class Session {
     if (id === commands.convert) {
       storage.setSimplified(!preferredMode);
       preferredMode = !preferredMode;
-      this.setMode(preferredMode);
+      this.simplified = preferredMode;
     }
     const status = fromKey ? message(this.simplified ? "簡體" : "繁體") : {};
     return {...this.buttons(), ...status};
@@ -118,7 +114,7 @@ class Session {
         this.clear();
         this.open = true;
         preferredMode = storage.simplified();
-        this.setMode(preferredMode);
+        this.simplified = preferredMode;
         return {...this.buttons(true), setSelKeys: "123456789", openKeyboard: this.open,
           customizeUI: {candPerRow: 1, candFontSize: 16, candFontName: "Microsoft JhengHei", candUseCursor: true}};
       case "onMenu":
@@ -178,7 +174,7 @@ module.exports = {
       const session = state.session;
       const sync = session.simplified !== preferredMode && !session.picker &&
         !session.ui.compositionString && ["filterKeyDown", "onMenu", "onCommand"].includes(req.method);
-      if (sync) session.setMode(preferredMode);
+      if (sync) session.simplified = preferredMode;
       return {...base, ...(sync ? session.buttons() : {}), ...session.handle(req)};
     } catch (err) {
       const warning = message(err.code ? "無法讀寫句翎設定或話術庫" : err.message);
