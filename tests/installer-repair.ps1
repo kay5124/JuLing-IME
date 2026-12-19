@@ -7,6 +7,10 @@ $iss = Join-Path $root 'installer\JuLing.iss'
 $scriptText = Get-Content $iss -Raw -Encoding UTF8
 foreach ($required in @(
     'AppId={{27D60287-4E75-4B2E-BF22-CF804C5BD477}', 'UsePreviousAppDir=yes',
+    '#define ClassId "{{42ECA834-94C9-4FFE-801B-1A8CB4046C6C}"',
+    'CLSID\{{8BF77CCA-4F46-4B48-A3AF-28A42A7DF711}\InprocServer32',
+    'JuLing64-{#Ver}.dll"; Check: HasLegacy64', 'JuLing32-{#Ver}.dll"; Check: HasLegacy32',
+    'CloseApplications=no', 'RestartApplications=no',
     'ValueData: "{code:BinaryDir}\JuLing64-{#Ver}.dll"',
     'ValueData: "{code:BinaryDir}\JuLing32-{#Ver}.dll"',
     'ValueData: """{code:BinaryDir}\JuLingUpdate-{#Ver}.exe"""',
@@ -43,7 +47,7 @@ try {
         $dir = Join-Path $sandbox "versions\$Version-$slot"
         $shell = New-Object -ComObject WScript.Shell
         $files = @(Get-ChildItem -LiteralPath "$sandbox\menu" -Filter '*.lnk' -File -Force)
-        if ($files.Count -ne 2) { throw "Expected two shortcuts, got $($files.Count) at install $slot" }
+        if ($files.Count -ne 3) { throw "Expected three shortcuts, got $($files.Count) at install $slot" }
         $links = foreach ($file in $files) {
             if (!$scriptText.Contains(('{#MenuDir}\' + $file.BaseName + '"'))) {
                 throw "Unexpected shortcut name: $($file.Name)"
@@ -53,11 +57,13 @@ try {
             $shell.CreateShortcut($probe)
         }
         if (@($links | Where-Object { $_.Arguments -eq '--settings' }).Count -ne 1 -or
+            @($links | Where-Object { $_.Arguments -eq '--repair' }).Count -ne 1 -or
             @($links | Where-Object { !$_.Arguments }).Count -ne 1) {
             throw "Unexpected shortcut arguments at install $slot [$($links.Arguments -join ',')]"
         }
         foreach ($link in $links) {
-            if ($link.TargetPath -ne "$dir\JuLingEditor-$Version.exe" -or
+            $targetName = if ($link.Arguments -eq '--repair') { 'juling-enable.exe' } else { "JuLingEditor-$Version.exe" }
+            if ($link.TargetPath -ne "$dir\$targetName" -or
                 $link.IconLocation.Split(',')[0] -ne "$dir\JuLing.ico") { throw 'Stale shortcut target or icon' }
         }
         foreach ($file in "JuLing64-$Version.dll", "JuLing32-$Version.dll", "JuLingEditor-$Version.exe",

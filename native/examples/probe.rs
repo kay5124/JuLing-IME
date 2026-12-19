@@ -14,7 +14,8 @@ fn main() -> Result<()> {
     assert!(base.is_absolute() && !base.exists());
     std::fs::create_dir_all(&base).unwrap();
     std::env::set_var("APPDATA", &base);
-    let class = GUID::from_u128(0x8bf77cca_4f46_4b48_a3af_28a42a7df711);
+    let class = GUID::from_u128(0x42eca834_94c9_4ffe_801b_1a8cb4046c6c);
+    let legacy = GUID::from_u128(0x8bf77cca_4f46_4b48_a3af_28a42a7df711);
     let dll = std::env::current_exe()
         .unwrap()
         .parent()
@@ -31,6 +32,20 @@ fn main() -> Result<()> {
         type GetClass =
             unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
         type Unload = unsafe extern "system" fn() -> HRESULT;
+        // Keep the actual previous factory alive through the new TSF session.
+        let mut previous = None;
+        if let Some(path) = std::env::var_os("JULING_LEGACY_DLL") {
+            let old = LoadLibraryW(&HSTRING::from(path.as_os_str()))?;
+            let get_old: GetClass =
+                std::mem::transmute(GetProcAddress(old, s!("DllGetClassObject")).unwrap());
+            let mut raw = std::ptr::null_mut();
+            assert_eq!(
+                get_old(&class, &IClassFactory::IID, &mut raw),
+                CLASS_E_CLASSNOTAVAILABLE
+            );
+            get_old(&legacy, &IClassFactory::IID, &mut raw).ok()?;
+            previous = Some((old, IClassFactory::from_raw(raw)));
+        }
         let create: GetClass =
             std::mem::transmute(GetProcAddress(module, s!("DllGetClassObject")).unwrap());
         let unload: Unload =
@@ -43,7 +58,8 @@ fn main() -> Result<()> {
             .expect("activate private TSF manager");
         for cycle in 0..3 {
             let mut raw = std::ptr::null_mut();
-            create(&class, &IClassFactory::IID, &mut raw).ok()?;
+            let requested = if cycle == 1 { legacy } else { class };
+            create(&requested, &IClassFactory::IID, &mut raw).ok()?;
             let factory = IClassFactory::from_raw(raw);
             let tip: ITfTextInputProcessor = factory.CreateInstance(None)?;
             let _: ITfTextInputProcessorEx = tip.cast()?;
@@ -86,6 +102,11 @@ fn main() -> Result<()> {
         drop(tm);
         assert_eq!(unload(), S_OK);
         FreeLibrary(module)?;
+        if let Some((old, factory)) = previous {
+            drop(factory);
+            FreeLibrary(old)?;
+            println!("Previous factory remained loaded throughout the new TSF session");
+        }
         CoUninitialize();
     }
     println!(

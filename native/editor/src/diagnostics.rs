@@ -40,13 +40,19 @@ fn label(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
-fn old_version(name: &str, current: &str) -> Option<String> {
+fn module_version(name: &str) -> Option<String> {
     let lower = name.to_ascii_lowercase();
     let (kind, file) = lower.strip_suffix(".dll")?.split_once('-')?;
     if !matches!(kind, "juling32" | "juling64" | "wheat32" | "wheat64") {
         return None;
     }
-    (version(file)? < version(current)?).then(|| file.to_owned())
+    version(file)?;
+    Some(file.to_owned())
+}
+
+fn only_old(versions: impl Iterator<Item = String>, current: &str) -> Option<String> {
+    let newest = versions.max_by_key(|v| version(v))?;
+    (version(&newest)? < version(current)?).then_some(newest)
 }
 
 fn loaded(pid: u32, current: &str) -> Option<String> {
@@ -56,14 +62,17 @@ fn loaded(pid: u32, current: &str) -> Option<String> {
         ..Default::default()
     };
     unsafe { Module32FirstW(modules.0, &mut module) }.ok()?;
+    let mut versions = Vec::new();
     loop {
         let first = u8::try_from(module.szModule[0]).unwrap_or_default();
         if matches!(first.to_ascii_lowercase(), b'j' | b'w') {
-            if let Some(v) = old_version(&label(&module.szModule), current) {
-                return Some(v);
+            if let Some(v) = module_version(&label(&module.szModule)) {
+                versions.push(v);
             }
         }
-        unsafe { Module32NextW(modules.0, &mut module) }.ok()?;
+        if unsafe { Module32NextW(modules.0, &mut module) }.is_err() {
+            return only_old(versions.into_iter(), current);
+        }
     }
 }
 
@@ -99,17 +108,25 @@ pub fn diagnose() -> Result<String, String> {
         }
     }
     if apps.is_empty() {
-        return Ok("可檢查的程式中，沒有發現舊版句翎。".into());
+        return Ok("可檢查的程式中，沒有發現只載入舊版句翎的程式。".into());
     }
     let mut lines: Vec<_> = apps.into_iter().collect();
     lines.push(
-        "以上是程式載入的元件版本。若已用到新版引擎，無須重開。否則請完整退出再開啟。".into(),
+        "以上是載入的元件版本。若右鍵選單已可用且引擎是新版，無須重開。否則請從開始功能表開啟「切換新版句翎」。".into(),
     );
     Ok(lines.join("\n"))
 }
 
 #[test]
 fn recognize_only_older_ime_modules() {
+    let old_version =
+        |name: &str, current: &str| only_old(module_version(name).into_iter(), current);
+    for versions in [["0.4.1", "0.6.2"], ["0.6.2", "0.4.1"], ["0.6.1", "0.10.0"]] {
+        assert_eq!(
+            only_old(versions.into_iter().map(String::from), "0.6.2"),
+            None
+        );
+    }
     for name in [
         "Wheat64-0.2.0.dll",
         "JuLing32-0.4.1.dll",

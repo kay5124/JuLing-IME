@@ -192,7 +192,7 @@ impl ITfLangBarItem_Impl for Menu_Impl {
             return Err(E_POINTER.into());
         }
         let mut info = TF_LANGBARITEMINFO {
-            clsidService: CLASS,
+            clsidService: self.state.class,
             guidItem: GUID_LBI_INPUTMODE,
             dwStyle: STYLE,
             ..Default::default()

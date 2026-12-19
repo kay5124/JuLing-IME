@@ -37,6 +37,7 @@ impl Drop for Lifetime {
 
 #[implement(IClassFactory)]
 struct Factory {
+    class: GUID,
     _life: Lifetime,
 }
 
@@ -54,7 +55,7 @@ impl IClassFactory_Impl for Factory_Impl {
         if outer.is_some() {
             return Err(CLASS_E_NOAGGREGATION.into());
         }
-        let tip: ITfTextInputProcessorEx = service::Tip::new().into();
+        let tip: ITfTextInputProcessorEx = service::Tip::new(self.class).into();
         unsafe { tip.query(iid, out).ok() }
     }
     fn LockServer(&self, lock: BOOL) -> Result<()> {
@@ -77,10 +78,11 @@ unsafe extern "system" fn DllGetClassObject(
         return E_POINTER;
     }
     *out = std::ptr::null_mut();
-    if *id != CLASS {
+    if *id != CLASS && *id != profile::LEGACY_CLASS {
         return CLASS_E_CLASSNOTAVAILABLE;
     }
     let factory: IClassFactory = Factory {
+        class: *id,
         _life: Lifetime::new(),
     }
     .into();

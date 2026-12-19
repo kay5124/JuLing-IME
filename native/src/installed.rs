@@ -20,7 +20,7 @@ pub fn installed() -> Option<(PathBuf, String)> {
     unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
-            w!("SOFTWARE\\Classes\\CLSID\\{8BF77CCA-4F46-4B48-A3AF-28A42A7DF711}\\InprocServer32"),
+            w!("SOFTWARE\\Classes\\CLSID\\{42ECA834-94C9-4FFE-801B-1A8CB4046C6C}\\InprocServer32"),
             PCWSTR::null(),
             RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
             None,

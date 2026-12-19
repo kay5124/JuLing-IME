@@ -1,5 +1,6 @@
-﻿#define Ver "0.6.1"
-#define ClassId "{{8BF77CCA-4F46-4B48-A3AF-28A42A7DF711}"
+﻿#define Ver "0.6.2"
+#define ClassId "{{42ECA834-94C9-4FFE-801B-1A8CB4046C6C}"
+#define LegacyPath "Software\Classes\CLSID\{{8BF77CCA-4F46-4B48-A3AF-28A42A7DF711}\InprocServer32"
 #define ComPath "Software\Classes\CLSID\" + ClassId
 [Setup]
 #ifdef FileTest
@@ -77,6 +78,7 @@ Source: "..\native\target\x86_64-pc-windows-msvc\release\juling_tip.dll"; DestDi
 [Icons]
 Name: "{#MenuDir}\句翎設定"; Filename: "{code:BinaryDir}\JuLingEditor-{#Ver}.exe"; Parameters: "--settings"; IconFilename: "{code:BinaryDir}\JuLing.ico"; WorkingDir: "{code:BinaryDir}"; AppUserModelID: "JuLing.IME.Settings"; Comment: "句翎注音設定、診斷與檢查更新"
 Name: "{#MenuDir}\句翎話術庫"; Filename: "{code:BinaryDir}\JuLingEditor-{#Ver}.exe"; IconFilename: "{code:BinaryDir}\JuLing.ico"; WorkingDir: "{code:BinaryDir}"; AppUserModelID: "JuLing.IME.Library"; Comment: "新增、匯入及管理常用回覆"
+Name: "{#MenuDir}\切換新版句翎"; Filename: "{code:BinaryDir}\juling-enable.exe"; Parameters: "--repair"; IconFilename: "{code:BinaryDir}\JuLing.ico"; WorkingDir: "{code:BinaryDir}"; AppUserModelID: "JuLing.IME.Repair"; Comment: "重新啟用句翎並設為預設鍵盤"
 
 #ifndef FileTest
 [Registry]
@@ -87,6 +89,8 @@ Root: HKLM64; Subkey: "{#ComPath}\InprocServer32"; ValueType: string; ValueName:
 Root: HKLM32; Subkey: "{#ComPath}"; ValueType: string; ValueData: "JuLing IME"; Flags: uninsdeletekey
 Root: HKLM32; Subkey: "{#ComPath}\InprocServer32"; ValueType: string; ValueData: "{code:BinaryDir}\JuLing32-{#Ver}.dll"
 Root: HKLM32; Subkey: "{#ComPath}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
+Root: HKLM64; Subkey: "{#LegacyPath}"; ValueType: string; ValueData: "{code:BinaryDir}\JuLing64-{#Ver}.dll"; Check: HasLegacy64
+Root: HKLM32; Subkey: "{#LegacyPath}"; ValueType: string; ValueData: "{code:BinaryDir}\JuLing32-{#Ver}.dll"; Check: HasLegacy32
 
 [UninstallRun]
 Filename: "{code:BinaryDir}\juling-enable.exe"; Parameters: "--remove"; RunOnceId: "JuLingRemoveKeyboard"; Flags: runhidden waituntilterminated
@@ -115,6 +119,16 @@ begin
 end;
 
 #ifndef FileTest
+function HasLegacy64: Boolean;
+begin
+  Result := RegValueExists(HKLM64, ExpandConstant('{#LegacyPath}'), '');
+end;
+
+function HasLegacy32: Boolean;
+begin
+  Result := RegValueExists(HKLM32, ExpandConstant('{#LegacyPath}'), '');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
@@ -122,7 +136,7 @@ begin
   if (CurStep <> ssPostInstall) or WizardSilent then Exit;
   if not ExecAsOriginalUser(BinaryDir('') + '\juling-enable.exe', '--enable',
        BinaryDir(''), SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
-    MsgBox('句翎注音已安裝，但未能確認預設鍵盤。請按 Win + 空白鍵選擇句翎。若清單中沒有句翎，請在「中文（繁體，台灣）」語言選項按「新增鍵盤」。',
+    MsgBox('句翎已安裝，但 Windows 尚未確認切換。請用你平常的帳號，在開始功能表開啟「切換新版句翎」。',
       mbInformation, MB_OK);
 end;
 #endif
@@ -161,8 +175,8 @@ StatusCreateRegistryEntries=正在寫入輸入法設定…
 StatusRegisterFiles=正在註冊輸入法…
 StatusSavingUninstall=正在儲存解除安裝資訊…
 FinishedHeadingLabel=[name] 已安裝
-FinishedLabel=按 Win + 空白鍵選擇「句翎注音」。%n%n從開始功能表開啟「句翎設定」，可以編輯話術、檢查更新。%n%n仍看到舊版？在「句翎設定」選「診斷」，只需完整退出並重開列出的程式。
-FinishedLabelNoIcons=按 Win + 空白鍵選擇「句翎注音」。%n若仍看到舊版，請完整退出並重新開啟打字的程式。
+FinishedLabel=點回打字的地方，右鍵點工作列的句翎圖示即可開啟選單。%n%n仍看到舊版？請從開始功能表開啟「切換新版句翎」。%n%n要管理話術或檢查更新，請開啟「句翎設定」。
+FinishedLabelNoIcons=點回打字的地方，按 Win + 空白鍵選擇「句翎注音」。
 ConfirmUninstall=確定移除 %1 和句翎鍵盤？個人話術和設定會保留。%n使用中的檔案會在下次重新啟動時刪除。
 UninstallAppFullTitle=解除安裝 %1
 UninstallAppTitle=解除安裝句翎注音

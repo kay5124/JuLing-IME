@@ -14,6 +14,7 @@ use std::{
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 
 pub struct State {
+    pub(crate) class: GUID,
     secure: Cell<bool>,
     pub(crate) engine: RefCell<Runtime>,
     pub english: Cell<bool>,
@@ -137,12 +138,13 @@ pub struct Tip {
 }
 
 impl Tip {
-    pub fn new() -> Self {
+    pub fn new(class: GUID) -> Self {
         let dir = juling_engine::library::user_dir()
             .unwrap_or_else(|| std::path::PathBuf::from(r"\\.\NUL"));
         Self {
             _life: Lifetime::new(),
             state: Rc::new(State {
+                class,
                 secure: Cell::default(),
                 engine: RefCell::new(Runtime::new(dir)),
                 english: Cell::new(false),
@@ -477,7 +479,7 @@ fn right_click_opens_a_native_menu_on_a_private_desktop() {
         )
         .unwrap();
         SetThreadDesktop(desk).unwrap();
-        let tip = Tip::new();
+        let tip = Tip::new(CLASS);
         let button: ITfLangBarItemButton = Menu::new(tip.state.clone()).into();
         let timer = SetTimer(None, 0, 120, Some(dismiss));
         assert_ne!(timer, 0);
@@ -497,7 +499,7 @@ fn right_click_opens_a_native_menu_on_a_private_desktop() {
 
 #[test]
 fn editor_is_local_versioned_and_unavailable_in_secure_mode() {
-    let tip = Tip::new();
+    let tip = Tip::new(CLASS);
     let path = tip.state.tool_path("JuLingEditor").unwrap();
     assert!(path.is_absolute());
     assert!(path
