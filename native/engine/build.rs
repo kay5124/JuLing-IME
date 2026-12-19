@@ -1,0 +1,215 @@
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+const DICTIONARY: &str = "vendor/McBopomofoWeb/src/McBopomofo/WebData.ts";
+const SPECIAL_PREFIXES: [&str; 7] = [
+    "_ctrl_",
+    "_half_",
+    "_kana_",
+    "_letter_",
+    "_number_",
+    "_numpad_",
+    "_punctuation_",
+];
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=WHEAT_ROOT");
+    println!("cargo:rerun-if-changed=LICENSE-McBopomofo.txt");
+    let root = env::var_os("WHEAT_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../.."));
+    let path = root.join(DICTIONARY);
+    println!("cargo:rerun-if-changed={}", path.display());
+    let source = fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "無法讀取 {}，請初始化上游詞庫或設定 WHEAT_ROOT：{error}",
+            path.display()
+        )
+    });
+    let data = parse(&source).expect("McBopomofo WebData.ts 詞庫格式錯誤");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let readings = reading_index(&data);
+    let max_span = data
+        .keys()
+        .filter(|key| !is_special(key))
+        .map(|key| key.len() / 2)
+        .max()
+        .unwrap();
+    fs::write(out.join("max_span.rs"), max_span.to_string()).unwrap();
+    write_index(&out, "words", data.iter());
+    write_index(&out, "readings", readings.iter());
+}
+
+fn parse(source: &str) -> Result<BTreeMap<String, String>, &'static str> {
+    let (_, template) = source.split_once('`').ok_or("缺少詞庫模板開頭")?;
+    let (template, _) = template.rsplit_once('`').ok_or("缺少詞庫模板結尾")?;
+    let mut json = String::with_capacity(template.len());
+    let mut chars = template.chars();
+    while let Some(ch) = chars.next() {
+        json.push(match ch {
+            '\\' => match chars.next() {
+                Some(escaped @ ('\\' | '"' | '`' | '$')) => escaped,
+                _ => return Err("不支援的模板跳脫序列"),
+            },
+            _ => ch,
+        });
+    }
+
+    let mut chars = json.chars().peekable();
+    let mut rows = BTreeMap::new();
+    expect_char(&mut chars, '{')?;
+    loop {
+        let key = read_string(&mut chars)?;
+        expect_char(&mut chars, ':')?;
+        let values = read_string(&mut chars)?;
+        if key.is_empty() || rows.contains_key(&key) {
+            return Err("空白或重複索引鍵");
+        }
+        if !is_special(&key) && decode(&key).is_none() {
+            return Err("讀音索引鍵格式錯誤");
+        }
+        let mut tokens = values.split_ascii_whitespace();
+        let mut pairs = Vec::new();
+        while let Some(word) = tokens.next() {
+            let score = tokens.next().ok_or("缺少詞頻")?;
+            let value: f64 = score.parse().map_err(|_| "無效詞頻")?;
+            if !value.is_finite() {
+                return Err("無效詞頻");
+            }
+            pairs.push((word, score, value));
+        }
+        if pairs.is_empty() {
+            return Err("空白候選詞");
+        }
+        pairs.sort_by(|a, b| b.2.total_cmp(&a.2));
+        let sorted = pairs
+            .into_iter()
+            .flat_map(|(word, score, _)| [word, score])
+            .collect::<Vec<_>>()
+            .join(" ");
+        rows.insert(key, sorted);
+        match next_token(&mut chars) {
+            Some(',') => {}
+            Some('}') if next_token(&mut chars).is_none() => break,
+            _ => return Err("詞庫物件格式錯誤"),
+        }
+    }
+    Ok(rows)
+}
+
+fn next_token(chars: &mut impl Iterator<Item = char>) -> Option<char> {
+    chars.find(|ch| !ch.is_ascii_whitespace())
+}
+
+fn expect_char(chars: &mut impl Iterator<Item = char>, expected: char) -> Result<(), &'static str> {
+    (next_token(chars) == Some(expected))
+        .then_some(())
+        .ok_or("詞庫欄位格式錯誤")
+}
+
+fn read_string(chars: &mut impl Iterator<Item = char>) -> Result<String, &'static str> {
+    expect_char(chars, '"')?;
+    let mut output = String::new();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return Ok(output),
+            '\\' => match chars.next() {
+                Some(escaped @ ('\\' | '"' | '/')) => output.push(escaped),
+                _ => return Err("不支援的 JSON 跳脫序列"),
+            },
+            ch if ch <= '\u{1f}' => return Err("JSON 字串含控制字元"),
+            _ => output.push(ch),
+        }
+    }
+    Err("詞庫字串未結束")
+}
+
+fn is_special(key: &str) -> bool {
+    SPECIAL_PREFIXES
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+}
+
+fn decode(key: &str) -> Option<String> {
+    let mut reading = String::new();
+    let mut bytes = key.bytes();
+    while let Some(low) = bytes.next() {
+        let high = bytes.next()?;
+        if !(48..=126).contains(&low) || !(48..=126).contains(&high) {
+            return None;
+        }
+        let order = usize::from(low - 48) + 79 * usize::from(high - 48);
+        if order >= 6160 {
+            return None;
+        }
+        for (symbols, value) in [
+            ("ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙ", order % 22),
+            ("ㄧㄨㄩ", order / 22 % 4),
+            ("ㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ", order / 88 % 14),
+        ] {
+            if value != 0 {
+                reading.push(symbols.chars().nth(value - 1)?);
+            }
+        }
+    }
+    Some(reading)
+}
+
+fn reading_index(data: &BTreeMap<String, String>) -> BTreeMap<&str, String> {
+    let mut best = BTreeMap::new();
+    for (key, values) in data.iter().filter(|(key, _)| !is_special(key)) {
+        let reading = decode(key).expect("詞庫讀音已驗證");
+        if reading.is_empty() {
+            continue;
+        }
+        let mut tokens = values.split_ascii_whitespace();
+        while let Some(word) = tokens.next() {
+            let score: f64 = tokens.next().unwrap().parse().unwrap();
+            if score > -8.0 && word.chars().count() <= 6 {
+                let current = best.entry(word).or_insert((-8.0, String::new()));
+                if score > current.0 {
+                    *current = (score, reading.clone());
+                }
+            }
+        }
+    }
+    let mut readings = BTreeMap::new();
+    for (&word, (_, reading)) in &best {
+        let character_readings: Option<String> = word
+            .chars()
+            .map(|ch| {
+                let mut utf8 = [0; 4];
+                best.get(&*ch.encode_utf8(&mut utf8))
+                    .map(|(_, part)| part.as_str())
+            })
+            .collect();
+        if word.chars().count() == 1 || character_readings.as_ref() != Some(reading) {
+            readings.insert(word, reading.clone());
+        }
+    }
+    readings
+}
+
+fn write_index<'a, K, V>(out: &Path, name: &str, rows: impl Iterator<Item = (&'a K, &'a V)>)
+where
+    K: AsRef<str> + 'a,
+    V: AsRef<str> + 'a,
+{
+    let mut offsets = Vec::new();
+    let mut data = Vec::new();
+    for (key, value) in rows {
+        offsets.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+        data.extend_from_slice(key.as_ref().as_bytes());
+        data.push(b'\t');
+        data.extend_from_slice(value.as_ref().as_bytes());
+    }
+    offsets.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+    fs::write(out.join(format!("{name}.offsets")), offsets).unwrap();
+    if name == "words" {
+        data.extend_from_slice(include_bytes!("LICENSE-McBopomofo.txt"));
+    }
+    fs::write(out.join(format!("{name}.data")), data).unwrap();
+}

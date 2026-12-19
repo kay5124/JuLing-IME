@@ -1,0 +1,226 @@
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+use wheat_engine::Engine;
+
+const ENTER: u16 = 0x0D;
+const TAB: u16 = 0x09;
+const ESC: u16 = 0x1B;
+const BACKSPACE: u16 = 0x08;
+const DOWN: u16 = 0x28;
+const LEFT: u16 = 0x25;
+const RIGHT: u16 = 0x27;
+const PAGE_DOWN: u16 = 0x22;
+const SEMICOLON: u16 = 0xBA;
+
+struct DataDir(PathBuf);
+
+impl DataDir {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "wheat-engine-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn engine(&self) -> Engine {
+        Engine::new(self.0.clone())
+    }
+}
+
+impl Drop for DataDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn key(engine: &mut Engine, vk: u16) -> Option<String> {
+    assert!(engine.wants(vk, false, false), "VK {vk:#X}");
+    engine.press(vk, false, false)
+}
+
+fn type_keys(engine: &mut Engine, text: &str) {
+    for byte in text.bytes() {
+        let vk = match byte {
+            b';' => SEMICOLON,
+            b'/' => 0xBF,
+            b',' => 0xBC,
+            b'.' => 0xBE,
+            b'-' => 0xBD,
+            _ => u16::from(byte.to_ascii_uppercase()),
+        };
+        assert_eq!(key(engine, vk), None);
+    }
+}
+
+#[test]
+fn types_standard_bopomofo_and_selects_dictionary_phrases() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    assert!(!engine.simplified());
+    assert!(!engine.wants(ENTER, false, false));
+    type_keys(&mut engine, "5j");
+    assert_eq!(engine.view(), "ㄓㄨ");
+    type_keys(&mut engine, "4up ");
+    assert_eq!(engine.view(), "注音");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("注音"));
+    type_keys(&mut engine, "ji3");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("我"));
+    type_keys(&mut engine, "5j/ eji6");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("中國"));
+    type_keys(&mut engine, "fu4fu.6");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("氣球"));
+}
+
+#[test]
+fn selects_and_retains_candidates_through_further_typing() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "5j/ eji6");
+    key(&mut engine, DOWN);
+    assert!(engine
+        .view()
+        .lines()
+        .skip(1)
+        .any(|line| line.contains('國')));
+    key(&mut engine, ESC);
+    assert!(engine.view().is_empty());
+
+    type_keys(&mut engine, "su3");
+    key(&mut engine, DOWN);
+    let first = engine.view();
+    key(&mut engine, RIGHT);
+    assert_ne!(engine.view(), first);
+    key(&mut engine, LEFT);
+    assert_eq!(engine.view(), first);
+    key(&mut engine, b'2'.into());
+    let chosen = engine.view();
+    assert_ne!(chosen, "你");
+    type_keys(&mut engine, "ji3");
+    assert_eq!(engine.view(), format!("{chosen}我"));
+    assert_eq!(key(&mut engine, ENTER), Some(format!("{chosen}我")));
+}
+
+#[test]
+fn backspace_cancel_and_punctuation_preserve_text() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "5j4");
+    let first = engine.view();
+    type_keys(&mut engine, "up");
+    key(&mut engine, BACKSPACE);
+    assert_eq!(engine.view(), format!("{first}ㄧ"));
+    key(&mut engine, BACKSPACE);
+    assert_eq!(engine.view(), first);
+    key(&mut engine, BACKSPACE);
+    assert!(engine.view().is_empty());
+    type_keys(&mut engine, "5j4up ");
+    assert!(engine.wants(0xBC, true, false));
+    assert_eq!(engine.press(0xBC, true, false).as_deref(), Some("注音，"));
+    assert!(engine.wants(0xBE, false, true));
+    assert_eq!(engine.press(0xBE, false, true).as_deref(), Some("。"));
+    type_keys(&mut engine, "ji3");
+    engine.clear();
+    assert!(engine.view().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn simplified_updates_active_composition_and_is_persisted() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "5j/ eji6");
+    assert!(engine.wants(b'G'.into(), true, true));
+    assert_eq!(engine.press(b'G'.into(), true, true), None);
+    assert!(engine.simplified());
+    assert_eq!(engine.view(), "中国");
+    key(&mut engine, DOWN);
+    assert!(engine
+        .view()
+        .lines()
+        .skip(1)
+        .any(|line| line.contains('国')));
+    assert!(engine.view().lines().all(|line| !line.contains('國')));
+    assert_eq!(
+        fs::read_to_string(dir.0.join("mode.txt")).unwrap(),
+        "simplified"
+    );
+    let mut reopened = dir.engine();
+    assert!(reopened.simplified());
+    reopened.toggle();
+    assert!(!dir.engine().simplified());
+}
+
+#[test]
+fn semicolons_are_bopomofo_and_open_phrase_search() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, ";");
+    assert_eq!(engine.view(), "ㄤ");
+    assert!(!engine.wants(SEMICOLON, false, true));
+    type_keys(&mut engine, ";wait");
+    assert!(engine.view().contains("稍候"));
+    assert_eq!(
+        key(&mut engine, ENTER).as_deref(),
+        Some("請稍候，我幫您確認。")
+    );
+    assert!(!engine.wants(ENTER, false, false));
+    type_keys(&mut engine, "5;");
+    assert_eq!(engine.view(), "ㄓㄤ");
+}
+
+#[cfg(windows)]
+#[test]
+fn searches_edited_bom_file_by_bopomofo_and_inserts_multiline_text() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    fs::write(
+        dir.0.join("phrases.txt"),
+        "\u{feff}hi|問候|您好\r\nwait|稍候|請稍候\\n謝謝|測試。\r\n",
+    )
+    .unwrap();
+    engine.toggle();
+    assert!(engine.wants(SEMICOLON, false, true));
+    engine.press(SEMICOLON, false, true);
+    key(&mut engine, TAB);
+    type_keys(&mut engine, "gl");
+    assert!(!engine.view().contains("hi ·"));
+    assert!(engine.view().contains("wait · 稍候  请稍候 ↵ 谢谢|测试。"));
+    assert_eq!(
+        key(&mut engine, ENTER).as_deref(),
+        Some("请稍候\n谢谢|测试。")
+    );
+}
+
+#[test]
+fn handles_phrase_pages_no_match_and_invalid_file() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    let path = dir.0.join("phrases.txt");
+    let phrases: String = ('a'..='k')
+        .map(|c| format!("{c}|標題|內容{c}\r\n"))
+        .collect();
+    fs::write(&path, phrases).unwrap();
+    type_keys(&mut engine, ";;z");
+    assert!(engine.view().contains("找不到話術"));
+    assert_eq!(key(&mut engine, ENTER), None);
+    key(&mut engine, BACKSPACE);
+    key(&mut engine, PAGE_DOWN);
+    assert_eq!(key(&mut engine, b'1'.into()).as_deref(), Some("內容j"));
+    type_keys(&mut engine, ";;b");
+    key(&mut engine, ESC);
+    assert!(engine.view().is_empty());
+
+    let invalid = "# 註解\n無效資料";
+    fs::write(&path, invalid).unwrap();
+    type_keys(&mut engine, ";;");
+    assert!(engine.view().contains("第 2 行"));
+    assert!(!engine.wants(ENTER, false, false));
+    assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+}
