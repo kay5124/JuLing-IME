@@ -5,9 +5,6 @@ const childProcess = require("child_process");
 const starter = [
   "# 每行一筆，使用 UTF-8 存檔。格式為 英文代碼|標題|繁體原文",
   "# 代碼可用英文字母、底線和連字號。內容可用 \\n 換行。",
-  "hi|問候|您好，請問有什麼可以幫您的？",
-  "wait|稍候|請稍候，我幫您確認。",
-  "thanks|致謝|謝謝您的耐心等候。",
   ""
 ].join("\r\n");
 
@@ -52,6 +49,26 @@ function edit() {
   });
 }
 
+function readGroups() {
+  const file = path.join(folder(), "phrase-groups.txt");
+  const marks = new Map();
+  try {
+    if (!fs.existsSync(file) || fs.statSync(file).size > 1024 * 1024) return marks;
+    for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+      if (!line) continue;
+      const fields = line.split("\t");
+      const [code, star, category] = fields;
+      if (fields.length !== 3 || !/^[a-z_-]+$/.test(code) || !/^[01]$/.test(star) ||
+          marks.has(code) || Array.from(category).length > 16 || /[\x00-\x1f\ufffd]/.test(category) ||
+          ["全部", "星號", "常用", "未分類", "待修正"].includes(category)) return new Map();
+      marks.set(code, {starred: star === "1", category});
+    }
+  } catch (_) {
+    return new Map();
+  }
+  return marks;
+}
+
 function readPhrases() {
   const file = phrasePath();
   if (fs.statSync(file).size > 1024 * 1024) throw new Error("話術檔超過 1 MB");
@@ -74,7 +91,8 @@ function readPhrases() {
   });
   if (!entries.length && firstProblem) throw new Error("第 " + firstProblem + " 行待修正，請開啟「句翎話術庫」。");
   if (!entries.length) throw new Error("還沒有話術，請從「句翎話術庫」新增。");
-  return entries;
+  const marks = readGroups();
+  return entries.map(e => Object.assign(e, {category: "", starred: false}, marks.get(e.code)));
 }
 
 module.exports = {simplified, setSimplified, fullWidth, setFullWidth, edit, readPhrases};

@@ -33,10 +33,17 @@ function readings(entry) {
 class PhrasePicker {
   constructor(simplified, keys) {
     this.keys = keys;
-    this.entries = readPhrases().map(({code, title, text}) => ({
-      code, title, output: simplified ? tw2cn(text) : text,
+    const entries = readPhrases();
+    this.entries = entries.filter(e => e.starred).concat(entries.filter(e => !e.starred)).map(({code, title, text, category, starred}) => ({
+      code, title, category, starred, output: simplified ? tw2cn(text) : text,
       label: simplified ? tw2cn(title) : title
     }));
+    this.filters = ["全部"];
+    if (entries.some(e => e.starred)) this.filters.push("星號");
+    const categories = Array.from(new Set(entries.map(e => e.category).filter(Boolean))).sort();
+    this.filters = this.filters.concat(categories);
+    if (categories.length && entries.some(e => !e.category)) this.filters.push("未分類");
+    this.filter = 0;
     this.zhuyin = false;
     this.search("");
   }
@@ -44,11 +51,14 @@ class PhrasePicker {
   search(query) {
     this.query = query;
     this.cursor = 0;
-    if (!query) this.matches = this.entries;
-    else if (this.zhuyin) this.matches = this.entries.filter(e => readings(e).includes(query));
+    const name = this.filters[this.filter];
+    const entries = this.entries.filter(e => name === "全部" ||
+      (name === "星號" ? e.starred : (e.category || "未分類") === name));
+    if (!query) this.matches = entries;
+    else if (this.zhuyin) this.matches = entries.filter(e => readings(e).includes(query));
     else {
-      const exact = this.entries.filter(e => e.code === query);
-      const other = this.entries.filter(e => e.code !== query &&
+      const exact = entries.filter(e => e.code === query);
+      const other = entries.filter(e => e.code !== query &&
         (e.code.includes(query) || e.title.toLowerCase().includes(query) || e.output.toLowerCase().includes(query)));
       this.matches = exact.concat(other);
     }
@@ -59,12 +69,13 @@ class PhrasePicker {
     const page = this.matches.slice(start, start + pageSize);
     const candidateList = page.map(e => {
       const preview = Array.from(e.output.replace(/\n/g, " ↵ "));
-      return e.code + " · " + e.label + "  " + preview.slice(0, 26).join("") + (preview.length > 26 ? "…" : "");
+      return (e.starred ? "★ " : "") + e.code + " · " + e.label + "  " + preview.slice(0, 26).join("") + (preview.length > 26 ? "…" : "");
     });
     const pages = Math.ceil(this.matches.length / pageSize);
     const suffix = !page.length ? "  找不到話術" : pages > 1 ? "  " + (start / pageSize + 1) + "/" + pages : "";
     const prompt = this.zhuyin ? "輸入標題注音　Enter 填入" : "常用回覆　↑↓ 選擇　Enter 填入　Tab 注音";
-    const compositionString = (this.query || prompt) + suffix;
+    const prefix = this.filters.length > 1 ? "← " + this.filters[this.filter] + " →　" : "";
+    const compositionString = prefix + (this.query || prompt) + suffix;
     return {compositionString, compositionCursor: compositionString.length,
       candidateList, candidateCursor: this.cursor - start, showCandidates: !!page.length};
   }
@@ -77,7 +88,10 @@ class PhrasePicker {
       const entry = this.matches[index];
       return entry ? {done: true, commitString: entry.output} : this.view();
     }
-    if (keyCode === 9) {
+    if (this.filters.length > 1 && (keyCode === 37 || keyCode === 39)) {
+      this.filter = (this.filter + (keyCode === 39 ? 1 : -1) + this.filters.length) % this.filters.length;
+      this.search(this.query);
+    } else if (keyCode === 9) {
       this.zhuyin = !this.zhuyin;
       this.search("");
     } else if (keyCode === 8) {

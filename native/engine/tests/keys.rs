@@ -634,6 +634,37 @@ fn deleting_duplicate_codes_together_and_handling_corrupt_groups() {
 }
 
 #[test]
+fn picker_filters_preserve_query_and_refresh_on_open() {
+    use juling_engine::library::Library;
+    let dir = DataDir::sample();
+    let mut library = Library::open_at(dir.0.clone()).unwrap();
+    library.organize(&[1], Some("查詢"), Some(true)).unwrap();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, ";;");
+    assert!(engine.view().contains("★ wait"));
+    assert_eq!(
+        key(&mut engine, ENTER).as_deref(),
+        Some("請稍候，我幫您確認。")
+    );
+    engine.press(SEMICOLON, false, true);
+    key(&mut engine, RIGHT);
+    assert!(engine.view().contains("★ 星號"));
+    type_keys(&mut engine, "hi");
+    assert!(engine.view().contains("找不到話術"));
+    key(&mut engine, LEFT);
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("您好"));
+    type_keys(&mut engine, ";;");
+    key(&mut engine, LEFT);
+    assert!(engine.view().contains("未分類") && !engine.view().contains("wait"));
+    key(&mut engine, LEFT);
+    assert!(engine.view().contains("← 查詢 →"));
+    key(&mut engine, ESC);
+    library.delete_many(&[1]).unwrap();
+    type_keys(&mut engine, ";;");
+    assert!(!engine.view().contains("查詢") && !engine.view().contains("wait"));
+}
+
+#[test]
 fn handles_phrase_pages_no_match_and_invalid_file() {
     let dir = DataDir::new();
     let mut engine = dir.engine();

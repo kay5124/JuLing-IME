@@ -32,6 +32,7 @@ enum Action {
     MoveChoice(Move),
     MoveComposition(bool),
     SwitchQuery,
+    SwitchFilter(bool),
     Search(char),
     Component(usize, u16),
     Tone(u16),
@@ -130,6 +131,11 @@ impl Engine {
                 }
             }
             Action::MoveComposition(forward) => self.composition.move_cursor(forward),
+            Action::SwitchFilter(forward) => {
+                if let Some(picker) = &mut self.phrases {
+                    picker.switch_filter(forward, self.simplified);
+                }
+            }
             Action::SwitchQuery => {
                 if let Some(picker) = &mut self.phrases {
                     picker.switch_query(self.simplified);
@@ -297,6 +303,7 @@ impl Engine {
         if let Some(picker) = &self.phrases {
             return match vk {
                 TAB => Some(Action::SwitchQuery),
+                LEFT | RIGHT if picker.has_filters() => Some(Action::SwitchFilter(vk == RIGHT)),
                 ENTER | SPACE => Some(Action::Choose(None)),
                 BACKSPACE => Some(Action::Backspace),
                 _ if movement(vk).is_some() => movement(vk).map(Action::MoveChoice),

@@ -43,6 +43,7 @@ function input() {
 assert.strictEqual(input(), "中國");
 key("g", true, true);
 assert.strictEqual(input(), "中国");
+fs.writeFileSync(path.join(process.env.APPDATA, "PIME", "Wheat", "phrases.txt"), "wait|稍候|請稍候，我幫您確認。");
 assert(key(";", true).showCandidates);
 "wait".split("").forEach(c => key(c));
 assert.strictEqual(key("\r").commitString, "请稍候，我帮您确认。");

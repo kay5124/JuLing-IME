@@ -99,6 +99,9 @@ test("單個分號保留ㄤ，組字中不搶快捷鍵，兩次分號開庫且�
   assert.equal(a.key(";", [], true).compositionString, "ㄤ");
   assert.equal(a.key(";", [17]).return, false);
   a.call("onCompositionTerminated");
+  a.type(";;");
+  assert.equal(fs.readFileSync(file, "utf8").split(/\r?\n/).filter(line => line.trim() && !line.trim().startsWith("#")).length, 0);
+  fs.writeFileSync(file, "wait|稍候|請稍候，我幫您確認。");
   assert.ok(a.type(";;").showCandidates);
   assert.ok(a.type("wait").candidateList[0].includes("稍候"));
   const result = a.key(13, [], true);
@@ -106,6 +109,19 @@ test("單個分號保留ㄤ，組字中不搶快捷鍵，兩次分號開庫且�
   assert.equal(result.showCandidates, false);
   assert.equal(a.key(13).return, false);
   assert.equal(a.type("5;").compositionString, "ㄓㄤ");
+});
+
+test("話術可切分類、星號置頂，舊庫沒有分類仍可選字", () => {
+  const a = client();
+  const marks = path.join(path.dirname(file), "phrase-groups.txt");
+  fs.writeFileSync(file, "hi|招呼|您好\nwait|稍候|請稍候");
+  fs.writeFileSync(marks, "wait\t1\t查詢\n");
+  assert.match(a.type(";;").candidateList[0], /^★ wait/);
+  assert.match(a.key(39).compositionString, /星號/);
+  assert.match(a.key(39).compositionString, /查詢/);
+  assert.match(a.key(39).compositionString, /未分類/);
+  assert.equal(a.key(13).commitString, "您好");
+  fs.writeFileSync(marks, "");
 });
 
 test("快捷鍵開庫，讀取編輯後話術，注音查詢、簡體預覽與多行輸出", () => {
