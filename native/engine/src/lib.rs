@@ -6,6 +6,8 @@ mod conversion;
 mod dictionary;
 mod keys;
 pub mod library;
+mod memory;
+pub use memory::{clear_memory, read_memory, save_memory};
 mod phrases;
 mod storage;
 
@@ -111,6 +113,7 @@ impl Engine {
             false
         });
         let mut composition = Composition::default();
+        composition.memory = memory::Memory::read(&dir).unwrap_or_default();
         composition.auto_select = auto_select;
         let mixed_input = load_switch(&dir, MIXED_INPUT_FILE, "混打", &mut notice);
         let prediction = load_switch(&dir, PREDICTION_FILE, "預測", &mut notice);
@@ -256,7 +259,9 @@ impl Engine {
 
     pub fn clear(&mut self) {
         let auto_select = self.composition.auto_select;
+        let memory = std::mem::take(&mut self.composition.memory);
         self.composition = Composition::default();
+        self.composition.memory = memory;
         self.composition.auto_select = auto_select;
         self.candidates = None;
         self.reset_predictions();
@@ -331,6 +336,7 @@ impl Engine {
     }
 
     pub fn refresh_mode(&mut self) {
+        self.reload_memory();
         self.mixed_input = load_switch(&self.dir, MIXED_INPUT_FILE, "混打", &mut self.notice);
         self.prediction = load_switch(&self.dir, PREDICTION_FILE, "預測", &mut self.notice);
         if !self.mixed_input {
@@ -354,6 +360,26 @@ impl Engine {
         match storage::read_mode(&self.dir) {
             Ok(mode) => self.simplified = mode,
             Err(_) => self.notice = Some("無法讀取句翎簡繁設定".into()),
+        }
+    }
+
+    fn reload_memory(&mut self) {
+        self.composition.memory = memory::Memory::read(&self.dir).unwrap_or_default();
+    }
+
+    pub fn memory_enabled(&self) -> bool {
+        self.composition.memory.enabled
+    }
+
+    pub fn toggle_memory(&mut self) {
+        if self.save_switch(save_memory(&self.dir, !self.memory_enabled()), "選字記憶") {
+            self.reload_memory();
+        }
+    }
+
+    pub fn clear_memory(&mut self) {
+        if self.save_switch(clear_memory(&self.dir), "清除選字記憶") {
+            self.reload_memory();
         }
     }
 

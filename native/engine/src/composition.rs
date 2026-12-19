@@ -23,6 +23,7 @@ pub struct Candidates {
 
 #[derive(Default)]
 pub struct Composition {
+    pub memory: crate::memory::Memory,
     pub auto_select: bool,
     pub pending: Syllable,
     syllables: Vec<[u8; 2]>,

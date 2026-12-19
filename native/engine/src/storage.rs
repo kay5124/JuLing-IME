@@ -137,7 +137,7 @@ pub(crate) fn export_file(path: &Path, text: &str) -> Result<(), String> {
     })
 }
 
-fn write_atomic(dir: &Path, name: &str, text: &str, replace: bool) -> io::Result<()> {
+pub(crate) fn write_atomic(dir: &Path, name: &str, text: &str, replace: bool) -> io::Result<()> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     fs::create_dir_all(dir)?;
     let (mut file, temp) = loop {

@@ -71,6 +71,28 @@ fn type_keys(engine: &mut Engine, text: &str) {
 }
 
 #[test]
+fn memory_switch_round_trips_and_clearing_preserves_preferences() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    assert!(engine.memory_enabled());
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    engine.toggle_memory();
+    assert!(!juling_engine::read_memory(&dir.0).unwrap());
+    engine.clear_memory();
+    assert!(!dir.engine().memory_enabled());
+    juling_engine::save_memory(&dir.0, true).unwrap();
+    engine.refresh_mode();
+    assert!(engine.memory_enabled());
+    fs::write(dir.0.join("selection-memory.txt"), "invalid").unwrap();
+    assert!(juling_engine::save_memory(&dir.0, false).is_err());
+    assert!(!dir.engine().memory_enabled());
+    assert_eq!(
+        fs::read_to_string(dir.0.join("selection-memory.txt")).unwrap(),
+        "invalid"
+    );
+}
+
+#[test]
 fn contextual_homophones_stay_in_the_preview_and_commit() {
     let dir = DataDir::new();
     let mut engine = dir.engine();
