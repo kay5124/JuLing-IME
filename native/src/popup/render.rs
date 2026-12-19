@@ -633,7 +633,7 @@ pub(super) mod tests {
     use std::sync::{Mutex, MutexGuard};
 
     const WORDS: &str = "今天天氣很ㄏㄠˇ\n  1. 好\n▶ 2. 郝\n  3. 𡥆\n  4. 很好";
-    const PHRASES: &str = "話術代碼 · Tab 注音  1/3\n▶ 1. hi · 問候  您好，很高興為您服務，請問有什麼需要協助的嗎？…\n  2. ship-late · 出貨延遲  不好意思讓您久等了 ↵ 商品預計明天寄出\n  3. bye · 結尾  謝謝您，祝您順心\n無法儲存簡繁設定";
+    const PHRASES: &str = "常用回覆　↑↓ 選擇　Enter 填入　Tab 注音  1/3\n▶ 1. hi · 問候  您好，很高興為您服務，請問有什麼需要協助的嗎？…\n  2. ship-late · 出貨延遲  不好意思讓您久等了 ↵ 商品預計明天寄出\n  3. bye · 結尾  謝謝您，祝您順心\n無法儲存簡繁設定";
     const SCREEN: SIZE = SIZE { cx: 1920, cy: 1040 };
 
     /// GDI 物件數是整個行程共用，繪圖測試逐一執行才量得準。

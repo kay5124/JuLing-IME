@@ -1,19 +1,13 @@
-use std::{cell::OnceCell, collections::BTreeSet, io, path::Path};
+use std::{cell::OnceCell, io, path::Path};
 
 use crate::{
     candidates::{self, Move, PAGE_SIZE},
     conversion, dictionary, storage,
 };
 
-struct Phrase {
-    code: String,
-    title: String,
-    text: String,
-    sounds: OnceCell<String>,
-}
-
 pub struct Picker {
-    entries: Vec<Phrase>,
+    entries: Vec<crate::library::Entry>,
+    sounds: Vec<OnceCell<String>>,
     matches: Vec<usize>,
     query: String,
     pub zhuyin: bool,
@@ -29,35 +23,12 @@ impl Picker {
                 "無法讀取句翎話術庫".into()
             }
         })?;
-        let mut codes = BTreeSet::new();
-        let mut entries = Vec::new();
-        for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
-            if line.trim().is_empty() || line.trim_start().starts_with('#') {
-                continue;
-            }
-            let mut parts = line.splitn(3, '|');
-            let code = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
-            let title = parts.next().unwrap_or_default().trim();
-            let text = parts.next().unwrap_or_default();
-            if code.is_empty()
-                || !code.bytes().all(is_code_key)
-                || title.is_empty()
-                || text.trim().is_empty()
-                || !codes.insert(code.clone())
-            {
-                return Err(format!("話術庫第 {} 行格式錯誤或代碼重複", index + 1));
-            }
-            entries.push(Phrase {
-                code,
-                title: title.to_owned(),
-                text: text.replace("\\n", "\n"),
-                sounds: OnceCell::new(),
-            });
-        }
+        let entries = crate::library::entries_from(&text)?;
         if entries.is_empty() {
-            return Err("話術庫是空的，請從選單編輯".to_owned());
+            return Err("還沒有話術，請從「句翎話術庫」新增。".to_owned());
         }
         let mut picker = Self {
+            sounds: vec![OnceCell::new(); entries.len()],
             entries,
             matches: Vec::new(),
             query: String::new(),
@@ -94,7 +65,7 @@ impl Picker {
             if self.query.is_empty() {
                 self.matches.push(index);
             } else if self.zhuyin {
-                let sounds = entry.sounds.get_or_init(|| {
+                let sounds = self.sounds[index].get_or_init(|| {
                     dictionary::title_reading(&conversion::traditional(&entry.title))
                 });
                 if sounds.contains(&self.query) {
@@ -129,9 +100,9 @@ impl Picker {
     pub fn view(&self, simplified: bool) -> String {
         let mut out = if self.query.is_empty() {
             if self.zhuyin {
-                "注音搜尋"
+                "輸入標題注音　Enter 填入"
             } else {
-                "話術代碼 · Tab 注音"
+                "常用回覆　↑↓ 選擇　Enter 填入　Tab 注音"
             }
             .to_owned()
         } else {

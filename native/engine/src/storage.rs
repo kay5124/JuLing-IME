@@ -5,7 +5,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-const PHRASE_LIMIT: u64 = 1024 * 1024;
+pub(crate) const PHRASE_LIMIT: u64 = 1024 * 1024;
 const STARTER: &str = concat!(
     "\u{feff}# 每行一筆，使用 UTF-8 存檔。格式為 英文代碼|標題|繁體原文\r\n",
     "# 代碼可用英文字母、底線和連字號。內容可用 \\n 換行。\r\n",
@@ -56,10 +56,19 @@ pub fn save_mode(dir: &Path, simplified: bool) -> io::Result<()> {
 }
 
 pub fn read_phrases(dir: &Path) -> io::Result<String> {
+    read_file(&phrase_path(dir)?)
+}
+
+pub(crate) fn read_file(path: &Path) -> io::Result<String> {
     let mut content = Vec::new();
-    File::open(phrase_path(dir)?)?
-        .take(PHRASE_LIMIT + 1)
-        .read_to_end(&mut content)?;
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "請選擇一般文字檔。",
+        ));
+    }
+    file.take(PHRASE_LIMIT + 1).read_to_end(&mut content)?;
     if content.len() as u64 > PHRASE_LIMIT {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -142,22 +151,25 @@ fn publish_new(temp: &Path, dest: &Path) -> io::Result<()> {
     fs::hard_link(temp, dest)
 }
 
-#[cfg(windows)]
-pub fn edit(dir: &Path) -> io::Result<()> {
-    let system = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到 Windows 系統資料夾"))?;
-    std::process::Command::new(system.join("System32").join("notepad.exe"))
-        .arg(phrase_path(dir)?)
-        .spawn()?;
-    Ok(())
-}
-
-#[cfg(not(windows))]
-pub fn edit(_: &Path) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "記事本需要 Windows",
-    ))
+pub fn replace_phrases(dir: &Path, previous: &str, next: &str) -> Result<(), String> {
+    if next.len() as u64 > PHRASE_LIMIT {
+        return Err("話術庫超過 1 MB，請縮短內容後再儲存。".into());
+    }
+    let guard = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join(".phrases.lock"))
+        .map_err(|_| "無法儲存，請確認個人資料夾可寫入。")?;
+    guard
+        .try_lock()
+        .map_err(|_| "其他視窗正在儲存，請稍後再試。")?;
+    let current =
+        read_file(&dir.join("phrases.txt")).map_err(|_| "無法確認原檔，請重新開啟話術庫。")?;
+    if current != previous {
+        return Err("其他視窗已修改話術。請先保留編輯中的內容，再重新開啟話術庫。".into());
+    }
+    write_new(dir, "phrases.txt", next, true)
+        .map_err(|_| "儲存失敗，原檔未變更。請確認磁碟空間與資料夾權限。".into())
 }

@@ -274,6 +274,139 @@ fn searches_edited_bom_file_by_bopomofo_and_inserts_multiline_text() {
 }
 
 #[test]
+fn editor_round_trip_reaches_the_live_picker_and_preserves_legacy_lines() {
+    use juling_engine::library::{Entry, Library};
+    let dir = DataDir::new();
+    let path = dir.0.join("phrases.txt");
+    let old = "\u{feff}# 分類\r\nHi|問候|早安\\n您好\r\n\r\n# 提醒\n";
+    fs::write(&path, old).unwrap();
+    let mut engine = dir.engine();
+    let mut library = Library::open_at(dir.0.clone()).unwrap();
+    assert_eq!(library.entries()[0].text, "早安\n您好");
+    let code = library.suggest_code();
+    let new = Entry {
+        code: String::new(),
+        title: "確認".into(),
+        text: "請稍候\r\n謝謝|測試".into(),
+    };
+    assert_eq!(library.save(None, new).unwrap(), 1);
+    assert!(fs::read_to_string(&path).unwrap().starts_with(old));
+    let mut library = Library::open_at(dir.0.clone()).unwrap();
+    assert_eq!(library.entries()[1].code, code);
+    type_keys(&mut engine, &format!(";;{code}"));
+    assert_eq!(
+        key(&mut engine, ENTER).as_deref(),
+        Some("請稍候\n謝謝|測試")
+    );
+    let mut copy = library.entries()[1].clone();
+    copy.code = library.suggest_code();
+    let ix = library.save(None, copy.clone()).unwrap();
+    copy.text = "編輯內容".into();
+    library.save(Some(ix), copy.clone()).unwrap();
+    library.delete(1).unwrap();
+    assert_eq!(
+        &Library::open_at(dir.0.clone()).unwrap().entries()[1],
+        &copy
+    );
+    library.delete(1).unwrap();
+    library.delete(0).unwrap();
+    assert!(Library::open_at(dir.0.clone())
+        .unwrap()
+        .entries()
+        .is_empty());
+    assert_eq!(library.save(None, copy).unwrap(), 0);
+}
+
+#[test]
+fn editor_rejects_invalid_or_stale_writes() {
+    use juling_engine::library::Library;
+    let dir = DataDir::new();
+    let path = dir.0.join("phrases.txt");
+    let mut editor = Library::open_at(dir.0.clone()).unwrap();
+    let mut other = Library::open_at(dir.0.clone()).unwrap();
+    let old = fs::read(&path).unwrap();
+    let mut entry = editor.entries()[0].clone();
+    entry.code = "HI".into();
+    assert!(editor.save(None, entry.clone()).is_err());
+    entry.code = "new".into();
+    entry.title = " ".into();
+    assert!(editor.save(None, entry.clone()).is_err());
+    entry.title = "標題".into();
+    entry.text = " ".into();
+    assert!(editor.save(None, entry.clone()).is_err());
+    entry.text = "a".repeat(1024 * 1024);
+    assert!(editor.save(None, entry).is_err());
+    assert_eq!(fs::read(&path).unwrap(), old);
+    editor.delete(0).unwrap();
+    assert!(other.delete(1).is_err());
+    assert_eq!(other.entries().len(), 3);
+    assert_eq!(
+        Library::open_at(dir.0.clone()).unwrap().entries(),
+        editor.entries()
+    );
+    fs::write(&path, "損壞的原始內容").unwrap();
+    assert!(Library::open_at(dir.0.clone()).is_err());
+    assert!(editor.delete(0).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "損壞的原始內容");
+}
+
+#[test]
+fn import_previews_a_snapshot_and_never_replaces_existing_replies() {
+    use juling_engine::library::Library;
+    let dir = DataDir::new();
+    let path = dir.0.join("phrases.txt");
+    let incoming = dir.0.join("incoming.txt");
+    fs::write(&path, "\u{feff}hi|問候|您好").unwrap();
+    fs::write(&incoming, "\u{feff}# 一般\nHI|新標題|別的內容\nfirst|問候|您好\nbye|再見|下次\\n見\nbye|重複|跳過\nend|相同|下次\\n見").unwrap();
+    let mut lib = Library::open_at(dir.0.clone()).unwrap();
+    let old = fs::read(&path).unwrap();
+    let plan = lib.preview_import(&incoming).unwrap();
+    assert_eq!((plan.added, plan.skipped), (1, 4));
+    assert_eq!(fs::read(&path).unwrap(), old);
+    fs::write(&incoming, "壞掉的資料").unwrap();
+    assert!(lib.preview_import(&incoming).is_err());
+    lib.apply_import(plan).unwrap();
+    assert_eq!(lib.entries()[0].text, "您好");
+    assert_eq!(lib.entries()[1].text, "下次\n見");
+    let plan = lib.preview_import(&path).unwrap();
+    assert_eq!((plan.added, plan.skipped), (0, 2));
+    assert_eq!(
+        Library::open_at(dir.0.clone()).unwrap().entries(),
+        lib.entries()
+    );
+    fs::write(&incoming, "abc|標題|新資料\n").unwrap();
+    let stale = lib.preview_import(&incoming).unwrap();
+    lib.delete(0).unwrap();
+    assert!(lib.apply_import(stale).is_err());
+    assert_eq!(lib.entries().len(), 1);
+    fs::write(&incoming, "x".repeat(1024 * 1024 + 1)).unwrap();
+    assert!(lib.preview_import(&incoming).is_err());
+}
+
+#[test]
+fn editor_locks_and_codes_survive_multiple_pages() {
+    use juling_engine::library::Library;
+    let dir = DataDir::new();
+    let data: String = ('a'..='z').map(|c| format!("q{c}|標題|回覆\n")).collect();
+    fs::write(dir.0.join("phrases.txt"), data).unwrap();
+    let mut library = Library::open_at(dir.0.clone()).unwrap();
+    let mut entry = library.entries()[0].clone();
+    entry.code.clear();
+    let guard = fs::File::create(dir.0.join(".phrases.lock")).unwrap();
+    guard.lock().unwrap();
+    assert!(library.save(None, entry.clone()).is_err());
+    assert_eq!(library.entries().len(), 26);
+    drop(guard);
+    library.save(None, entry).unwrap();
+    assert_eq!(library.entries()[26].code, "qaa");
+    assert_eq!(library.suggest_code(), "qab");
+    let mut engine = dir.engine();
+    type_keys(&mut engine, ";;");
+    assert!(engine.view().contains("Enter 填入"));
+    assert_eq!(key(&mut engine, b'1' as u16).as_deref(), Some("回覆"));
+}
+
+#[test]
 fn handles_phrase_pages_no_match_and_invalid_file() {
     let dir = DataDir::new();
     let mut engine = dir.engine();

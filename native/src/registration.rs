@@ -9,7 +9,7 @@ const CATEGORIES: &[GUID] = &[
     GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
 ];
 
-pub(crate) unsafe fn icon_path(name: &str) -> Result<Vec<u16>> {
+pub(crate) unsafe fn installed_path(name: &str) -> Result<Vec<u16>> {
     let mut module = HMODULE::default();
     GetModuleHandleExW(
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -40,7 +40,7 @@ unsafe fn configure(install: bool) -> Result<()> {
             LANG,
             &PROFILE,
             &name,
-            &icon_path("JuLing.ico")?,
+            &installed_path("JuLing.ico")?,
             0,
             HKL::default(),
             0,

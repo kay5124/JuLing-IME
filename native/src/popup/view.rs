@@ -105,8 +105,8 @@ mod tests {
 
     #[test]
     fn splits_composition_and_candidates() {
-        let view = View::parse("小麥ㄓㄨ\n  1. 住\n▶ 2. 注\n  3. 1. 主");
-        assert_eq!(view.head, "小麥ㄓㄨ");
+        let view = View::parse("句翎ㄓㄨ\n  1. 住\n▶ 2. 注\n  3. 1. 主");
+        assert_eq!(view.head, "句翎ㄓㄨ");
         assert_eq!(
             view.rows.iter().map(|r| r.selected).collect::<Vec<_>>(),
             [false, true, false]

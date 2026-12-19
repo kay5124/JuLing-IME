@@ -37,9 +37,9 @@ function phrasePath() {
 }
 
 function edit() {
-  const editor = path.join(process.env.SystemRoot, "System32", "notepad.exe");
-  childProcess.execFile(editor, [phrasePath()], err => {
-    if (err) console.error("無法開啟記事本", err.code);
+  const editor = path.join(__dirname, "JuLingEditor.exe");
+  childProcess.execFile(editor, [], { cwd: __dirname }, err => {
+    if (err) console.error("無法開啟句翎話術庫", err.code);
   });
 }
 
@@ -61,7 +61,7 @@ function readPhrases() {
     used.add(code);
     entries.push({code, title, text});
   });
-  if (!entries.length) throw new Error("話術庫是空的，請從選單編輯");
+  if (!entries.length) throw new Error("還沒有話術，請從「句翎話術庫」新增。");
   return entries;
 }
 

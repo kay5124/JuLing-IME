@@ -63,7 +63,7 @@ class PhrasePicker {
     });
     const pages = Math.ceil(this.matches.length / pageSize);
     const suffix = !page.length ? "  找不到話術" : pages > 1 ? "  " + (start / pageSize + 1) + "/" + pages : "";
-    const prompt = this.zhuyin ? "注音搜尋" : "話術代碼 · Tab 注音";
+    const prompt = this.zhuyin ? "輸入標題注音　Enter 填入" : "常用回覆　↑↓ 選擇　Enter 填入　Tab 注音";
     const compositionString = (this.query || prompt) + suffix;
     return {compositionString, compositionCursor: compositionString.length,
       candidateList, candidateCursor: this.cursor - start, showCandidates: !!page.length};

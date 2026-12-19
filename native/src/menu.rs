@@ -121,7 +121,7 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
         } else {
             "traC.ico"
         };
-        let path = unsafe { crate::registration::icon_path(name)? };
+        let path = unsafe { crate::registration::installed_path(name)? };
         let file = HSTRING::from_wide(&path);
         unsafe { LoadImageW(None, &file, IMAGE_ICON, 16, 16, LR_LOADFROMFILE).map(|h| HICON(h.0)) }
     }

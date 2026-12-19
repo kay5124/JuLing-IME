@@ -13,6 +13,7 @@ use std::{
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 
 pub struct State {
+    secure: Cell<bool>,
     pub engine: RefCell<Engine>,
     pub english: Cell<bool>,
     pub popup: Popup,
@@ -78,11 +79,36 @@ impl State {
         }
     }
 
+    fn editor_path(&self) -> Option<std::path::PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        if self.secure.get() {
+            return None;
+        }
+        let editor = unsafe {
+            crate::registration::installed_path(concat!(
+                "JuLingEditor-",
+                env!("CARGO_PKG_VERSION"),
+                ".exe"
+            ))
+        };
+        let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&editor.ok()?));
+        path.is_absolute().then_some(path)
+    }
+
     pub fn edit(&self) {
+        if self.secure.get() {
+            return;
+        }
         self.reset();
-        if self.engine.borrow().edit().is_err() {
+        let started = self.editor_path().and_then(|exe| {
+            std::process::Command::new(&exe)
+                .current_dir(exe.parent()?)
+                .spawn()
+                .ok()
+        });
+        if started.is_none() {
             self.popup
-                .show("無法開啟話術檔，請確認使用者資料夾權限", None);
+                .show("無法開啟話術庫，請從開始功能表開啟「句翎話術庫」。", None);
         }
     }
 }
@@ -94,21 +120,17 @@ pub struct Tip {
     menu: RefCell<Option<ITfLangBarItem>>,
     cookie: Cell<Option<u32>>,
     shift: Cell<bool>,
-    secure: Cell<bool>,
     swallow_up: Cell<Option<u16>>,
 }
 
 impl Tip {
     pub fn new() -> Self {
-        let dir = std::env::var_os("APPDATA")
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| std::path::PathBuf::from(r"\\.\NUL"))
-            .join("PIME")
-            .join("Wheat");
+        let dir = juling_engine::library::user_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from(r"\\.\NUL"));
         Self {
             _life: Lifetime::new(),
             state: Rc::new(State {
+                secure: Cell::default(),
                 engine: RefCell::new(Engine::new(dir)),
                 english: Cell::new(false),
                 popup: Popup::default(),
@@ -123,7 +145,6 @@ impl Tip {
             menu: RefCell::default(),
             cookie: Cell::default(),
             shift: Cell::default(),
-            secure: Cell::default(),
             swallow_up: Cell::default(),
         }
     }
@@ -146,6 +167,9 @@ impl ITfTextInputProcessor_Impl for Tip_Impl {
                 self.cookie
                     .set(src.AdviseSink(&ITfThreadMgrEventSink::IID, &events).ok());
             }
+            if self.state.secure.get() {
+                return Ok(());
+            }
             if let Ok(bar) = tm.cast::<ITfLangBarItemMgr>() {
                 let menu: ITfLangBarItemButton = Menu::new(self.state.clone()).into();
                 let item: ITfLangBarItem = menu.cast()?;
@@ -158,6 +182,7 @@ impl ITfTextInputProcessor_Impl for Tip_Impl {
     }
     fn Deactivate(&self) -> Result<()> {
         self.cancel();
+        self.state.secure.set(false);
         let Some(tm) = self.state.manager.take() else {
             return Ok(());
         };
@@ -177,7 +202,10 @@ impl ITfTextInputProcessor_Impl for Tip_Impl {
 
 impl ITfTextInputProcessorEx_Impl for Tip_Impl {
     fn ActivateEx(&self, tm: Ref<ITfThreadMgr>, id: u32, flags: u32) -> Result<()> {
-        self.secure.set(flags & TF_TMF_SECUREMODE != 0);
+        if self.state.manager.borrow().is_some() {
+            return Err(E_UNEXPECTED.into());
+        }
+        self.state.secure.set(flags & TF_TMF_SECUREMODE != 0);
         self.Activate(tm, id)
     }
 }
@@ -218,7 +246,7 @@ impl Tip_Impl {
     }
 
     fn interested(&self, ctx: &ITfContext, k: Key) -> bool {
-        if self.secure.get() || k.other || edit::blocked(ctx) {
+        if self.state.secure.get() || k.other || edit::blocked(ctx) {
             return false;
         }
         if k.toggle() || k.editor() {
@@ -256,7 +284,7 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
                 self.shift.set(
                     !k.ctrl
                         && !k.other
-                        && !self.secure.get()
+                        && !self.state.secure.get()
                         && self.state.origin.borrow().is_none(),
                 );
             }
@@ -363,4 +391,17 @@ impl ITfThreadMgrEventSink_Impl for Tip_Impl {
         self.cancel();
         Ok(())
     }
+}
+
+#[test]
+fn editor_is_local_versioned_and_unavailable_in_secure_mode() {
+    let tip = Tip::new();
+    let path = tip.state.editor_path().unwrap();
+    assert_eq!(path.parent(), std::env::current_exe().unwrap().parent());
+    assert_eq!(
+        path.file_name().unwrap().to_str().unwrap(),
+        concat!("JuLingEditor-", env!("CARGO_PKG_VERSION"), ".exe")
+    );
+    tip.state.secure.set(true);
+    assert!(tip.state.editor_path().is_none());
 }

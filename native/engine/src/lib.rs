@@ -5,10 +5,11 @@ mod context;
 mod conversion;
 mod dictionary;
 mod keys;
+pub mod library;
 mod phrases;
 mod storage;
 
-use std::{io, path::PathBuf};
+use std::path::PathBuf;
 
 use candidates::Move;
 use composition::{Candidates, Composition};
@@ -207,10 +208,6 @@ impl Engine {
             }
             Err(_) => self.notice = Some("無法儲存句翎簡繁設定".into()),
         }
-    }
-
-    pub fn edit(&self) -> io::Result<()> {
-        storage::edit(&self.dir)
     }
 
     fn append_notice(&self, view: &mut String) {
