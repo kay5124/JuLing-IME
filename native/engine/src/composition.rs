@@ -4,6 +4,7 @@ use crate::{
     bopomofo::Syllable,
     candidates,
     dictionary::{self, MAX_SPAN},
+    Preedit,
 };
 
 #[derive(Clone)]
@@ -40,8 +41,6 @@ impl Composition {
     }
 
     pub fn insert_component(&mut self, group: usize, value: u16) {
-        self.fixed
-            .retain(|word| !(word.span.start < self.cursor && self.cursor < word.span.end));
         self.pending.insert(group, value);
     }
 
@@ -90,19 +89,38 @@ impl Composition {
     }
 
     pub fn display(&self) -> String {
+        self.display_path(&self.best_path(), &self.pending.reading())
+    }
+
+    pub fn preedit(&self, choice: Option<&Word>) -> Preedit {
         let path = self.best_path();
-        let mut output = String::new();
         let pending = self.pending.reading();
+        let text = self.display_path(&path, &pending);
+        let (start, end) = match choice {
+            Some(word) => (
+                utf16_offset(&path, word.span.start, false),
+                utf16_offset(&path, word.span.end, true),
+            ),
+            None => {
+                let caret = utf16_offset(&path, self.cursor, true) + pending.encode_utf16().count();
+                (caret, caret)
+            }
+        };
+        Preedit { text, start, end }
+    }
+
+    fn display_path(&self, path: &[Word], pending: &str) -> String {
+        let mut output = String::new();
         let mut inserted = false;
         for word in path {
             if !inserted && word.span.start >= self.cursor {
-                output.push_str(&pending);
+                output.push_str(pending);
                 inserted = true;
             }
             output.push_str(word.text);
         }
         if !inserted {
-            output.push_str(&pending);
+            output.push_str(pending);
         }
         output
     }
@@ -174,7 +192,7 @@ impl Composition {
             start: 0,
             text: "",
         });
-        let mut fixed = self.fixed.iter().peekable();
+        let mut fixed = self.visible_fixed().peekable();
         for start in 0..len {
             let next_fixed = fixed.peek().copied();
             if next_fixed.is_some_and(|word| word.span.end <= start) {
@@ -234,7 +252,7 @@ impl Composition {
     }
 
     fn rerank(&self, words: &mut [Word]) {
-        let mut fixed = self.fixed.iter().peekable();
+        let mut fixed = self.visible_fixed().peekable();
         for i in 0..words.len() {
             let word = &words[i];
             if fixed.next_if(|f| f.span == word.span).is_some() {
@@ -248,4 +266,37 @@ impl Composition {
             }
         }
     }
+
+    fn visible_fixed(&self) -> impl Iterator<Item = &Word> {
+        self.fixed.iter().filter(|word| {
+            self.pending.is_empty()
+                || self.cursor <= word.span.start
+                || self.cursor >= word.span.end
+        })
+    }
+}
+
+fn utf16_offset(path: &[Word], syllable: usize, round_up: bool) -> usize {
+    let mut offset = 0;
+    for word in path {
+        if syllable >= word.span.end {
+            offset += word.text.encode_utf16().count();
+            continue;
+        }
+        if syllable > word.span.start {
+            let chars = word.text.chars();
+            offset += if chars.clone().count() == word.span.len() {
+                chars
+                    .take(syllable - word.span.start)
+                    .map(char::len_utf16)
+                    .sum()
+            } else if round_up {
+                word.text.encode_utf16().count()
+            } else {
+                0
+            };
+        }
+        break;
+    }
+    offset
 }
