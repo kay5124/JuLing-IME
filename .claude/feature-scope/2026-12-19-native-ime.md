@@ -4,6 +4,11 @@
 可寫路徑：native/,installer/,.claude/feature-scope/,.claude/land-check,.gitattributes,.gitignore,.gitmodules,README.md,assets/icon.svg,package.json,scripts/,src/,tests/,vendor/McBopomofoWeb
 
 ## 需求與驗收
+### v0.5.0 句翎設定與檢查更新
+- [ ] Windows 輸入法選單、開始功能表可開啟設定。一般與選字使用原有 mode.txt、autoselect.txt，各開關即時儲存。話術庫沿用原編輯器。診斷僅列仍使用較早版句翎或小麥的程式名稱及版本，絕不關閉程式。關於與更新可手動檢查並沿用下載驗簽及確認。
+- [ ] 設定視窗由 Opus 在 native/editor/src/settings.rs 及同名子目錄實作。入口為 pub fn run(model: Model)，同模組定義 pub struct Model，全部欄位 pub，分別為 simplified: bool、auto_select: bool、version: String、source_version: Option<String>、save_simplified: fn(bool) -> Result<(), String>、save_auto_select: fn(bool) -> Result<(), String>、open_library: fn() -> Result<(), String>、diagnose: fn() -> Result<String, String>、check_update: fn() -> Result<String, String>。version 不含 v 前綴，source_version 為呼叫此視窗的輸入法版本（從開始功能表開啟為 None）。耗時操作另開執行緒，更新檢查自身會顯示安裝確認。
+- [ ] 主執行者負責接線及其餘檔案，核對同使用者存取、手動更新各狀態、舊版辨識、32/64 位元、安裝移除及發版。未新增持久設定或網路端點。
+
 ### v0.4.1 升級與重裝
 - 原生版與相容版的注音組字和候選都保留繁體，只在提交給輸入框時依模式轉換。核對手動選字、標點提交與繁體模式。話術預覽仍顯示實際填入內容。
 - 同一個 AppId 及輸入法識別碼，每次安裝把 DLL、圖示、話術庫與更新程式放在同一個新目錄。測試舊檔被鎖定時連續安裝兩次。
