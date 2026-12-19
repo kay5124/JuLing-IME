@@ -34,6 +34,15 @@ pub fn symbol(group: usize, value: u16) -> char {
         .unwrap()
 }
 
+pub fn symbol_text(symbol: char) -> &'static str {
+    let symbols = [CONSONANTS, MEDIALS, FINALS];
+    let (text, start) = symbols
+        .iter()
+        .find_map(|text| text.find(symbol).map(|start| (*text, start)))
+        .expect("待組字只能包含注音符號");
+    &text[start..start + symbol.len_utf8()]
+}
+
 #[derive(Default)]
 pub struct Syllable {
     strokes: Vec<(usize, u16)>,

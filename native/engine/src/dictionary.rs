@@ -40,6 +40,44 @@ const CONTEXT: Index = Index {
     offsets: include_bytes!(concat!(env!("OUT_DIR"), "/context.offsets")),
     data: include_bytes!(concat!(env!("OUT_DIR"), "/context.data")),
 };
+const PREDICTIONS: Index = Index {
+    offsets: include_bytes!(concat!(env!("OUT_DIR"), "/predictions.offsets")),
+    data: include_bytes!(concat!(env!("OUT_DIR"), "/predictions.data")),
+};
+
+pub fn predict(prefix: &str, pending: &str) -> Vec<(&'static str, Vec<[u8; 2]>)> {
+    let mut matches = Vec::new();
+    if pending.is_empty() {
+        return matches;
+    }
+    let offsets: Vec<_> = prefix
+        .char_indices()
+        .rev()
+        .take(5)
+        .map(|(i, _)| i)
+        .collect();
+    for start in offsets.into_iter().rev().chain([prefix.len()]) {
+        let key = format!("{}:{pending}", &prefix[start..]);
+        let Some(row) = PREDICTIONS.get(key.as_bytes()) else {
+            continue;
+        };
+        let mut words = row.split_ascii_whitespace();
+        while let (Some(word), Some(sound)) = (words.next(), words.next()) {
+            if !matches.iter().any(|(w, _)| *w == word) {
+                let keys = sound
+                    .as_bytes()
+                    .chunks_exact(2)
+                    .map(|pair| [pair[0], pair[1]])
+                    .collect();
+                matches.push((word, keys));
+                if matches.len() == 9 {
+                    return matches;
+                }
+            }
+        }
+    }
+    matches
+}
 
 pub fn affinity(a: Option<char>, b: Option<char>) -> f64 {
     let (Some(a), Some(b)) = (a, b) else {
@@ -93,6 +131,19 @@ pub fn title_reading(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn predictions_use_the_longest_local_context_and_keep_readings() {
+        let items = predict("🙂我在中", "ㄍ");
+        assert!(items.iter().any(|(text, _)| *text == "國"));
+        assert!(!predict("", "ㄓ").is_empty());
+        assert!(predict("中", "").is_empty());
+        assert!(items.len() <= 9);
+        for (text, keys) in items {
+            assert_eq!(text.chars().count(), keys.len());
+            assert!(words(keys.as_flattened()).any(|(word, _)| word == text));
+        }
+    }
 
     #[test]
     fn embeds_full_dictionary_and_escaped_reading_keys() {

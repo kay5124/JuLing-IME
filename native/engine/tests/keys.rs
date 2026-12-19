@@ -1,4 +1,4 @@
-use juling_engine::Engine;
+use juling_engine::{Engine, Preedit};
 use std::{
     fs,
     path::PathBuf,
@@ -175,6 +175,8 @@ fn selects_and_retains_candidates_through_further_typing() {
         .skip(1)
         .any(|line| line.contains('國')));
     key(&mut engine, ESC);
+    assert_eq!(engine.view(), "中國");
+    key(&mut engine, ESC);
     assert!(engine.view().is_empty());
 
     type_keys(&mut engine, "su3");
@@ -225,9 +227,11 @@ fn simplified_converts_only_committed_text_and_is_persisted() {
     assert_eq!(engine.press(b'G'.into(), true, true), None);
     assert!(engine.simplified());
     assert_eq!(engine.view(), "中國");
+    assert_preedit(&engine, "中國", 2, 2);
     key(&mut engine, DOWN);
     let page = engine.view();
     assert!(!page.contains('国'));
+    assert!(!engine.inline_popup().contains('国'));
     let choice = page
         .lines()
         .skip(1)
@@ -293,8 +297,220 @@ fn shift_switch_preserves_unfinished_input_and_picker() {
     key(&mut engine, DOWN);
     assert!(!engine.can_switch_language());
     key(&mut engine, ESC);
+    key(&mut engine, ESC);
     type_keys(&mut engine, ";;");
     assert!(!engine.can_switch_language());
+}
+
+fn assert_preedit(engine: &Engine, text: &str, start: usize, end: usize) {
+    assert_eq!(
+        engine.preedit(),
+        Some(Preedit {
+            text: text.into(),
+            start,
+            end,
+        })
+    );
+}
+
+#[test]
+fn inline_caret_and_escape_follow_composition() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    assert_eq!(engine.preedit(), None);
+    type_keys(&mut engine, "5j/");
+    assert_preedit(&engine, "ㄓㄨㄥ", 3, 3);
+    type_keys(&mut engine, " eji6");
+    assert_preedit(&engine, "中國", 2, 2);
+    key(&mut engine, LEFT);
+    assert_preedit(&engine, "中國", 1, 1);
+    key(&mut engine, RIGHT);
+    assert_preedit(&engine, "中國", 2, 2);
+    key(&mut engine, LEFT);
+    type_keys(&mut engine, "j");
+    assert_preedit(&engine, "中ㄨ國", 2, 2);
+    key(&mut engine, ESC);
+    assert_preedit(&engine, "中國", 1, 1);
+    key(&mut engine, ESC);
+    assert_eq!(engine.preedit(), None);
+}
+
+#[test]
+fn inline_selection_tracks_the_replacement_inside_a_sentence() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "5j/ eji6ji3");
+    key(&mut engine, LEFT);
+    key(&mut engine, DOWN);
+    assert_preedit(&engine, "中國我", 1, 2);
+    let popup = engine.inline_popup();
+    assert_eq!(popup, engine.view().split_once('\n').unwrap().1);
+    let choice = popup
+        .lines()
+        .position(|line| {
+            let (_, text) = line.split_once(". ").unwrap();
+            text != "國" && text.chars().count() == 1
+        })
+        .unwrap();
+    for _ in 0..choice {
+        key(&mut engine, RIGHT);
+    }
+    assert_preedit(&engine, "中國我", 1, 2);
+    key(&mut engine, ESC);
+    assert_preedit(&engine, "中國我", 2, 2);
+    assert!(engine.inline_popup().is_empty());
+    key(&mut engine, DOWN);
+    key(&mut engine, b'1' as u16 + choice as u16);
+    assert_ne!(engine.preedit().unwrap().text, "中國我");
+    assert!(engine.preedit().unwrap().text.starts_with('中'));
+    assert!(engine.preedit().unwrap().text.ends_with('我'));
+}
+
+fn select_popup_text(engine: &mut Engine, expected: &str) {
+    loop {
+        let popup = engine.inline_popup();
+        if let Some(index) = popup.lines().position(|line| {
+            line.split_once(". ")
+                .is_some_and(|(_, text)| text == expected)
+        }) {
+            key(engine, b'1' as u16 + index as u16);
+            return;
+        }
+        key(engine, PAGE_DOWN);
+        assert_ne!(popup, engine.inline_popup(), "未找到候選 {expected}");
+    }
+}
+
+#[test]
+fn inline_selection_counts_supplementary_characters_in_utf16() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "m/35j; ");
+    key(&mut engine, DOWN);
+    select_popup_text(&mut engine, "👙");
+    type_keys(&mut engine, "ji3");
+    assert_preedit(&engine, "👙我", 3, 3);
+    key(&mut engine, LEFT);
+    assert_preedit(&engine, "👙我", 2, 2);
+    key(&mut engine, DOWN);
+    assert_preedit(&engine, "👙我", 0, 2);
+    key(&mut engine, ESC);
+    key(&mut engine, LEFT);
+    type_keys(&mut engine, "j");
+    key(&mut engine, ESC);
+    assert_preedit(&engine, "👙我", 2, 2);
+}
+
+#[test]
+fn mixes_ascii_and_bopomofo_until_enter_and_edits_the_ascii_segment() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    assert!(engine.can_switch_language());
+    assert!(!engine.wants(16, false, false));
+    type_keys(&mut engine, "5j/ ");
+    assert_eq!(key(&mut engine, 16), None);
+    assert!(engine.english_segment());
+    type_keys(&mut engine, "bug 12");
+    key(&mut engine, LEFT);
+    key(&mut engine, BACKSPACE);
+    assert_eq!(engine.press(b'A'.into(), true, false), None);
+    key(&mut engine, RIGHT);
+    assert_preedit(&engine, "中bug A2", 7, 7);
+    assert_eq!(key(&mut engine, 16), None);
+    assert!(!engine.english_segment());
+    assert_eq!(engine.press(b'B'.into(), true, false), None);
+    type_keys(&mut engine, "eji6");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("中bug A2B國"));
+    assert!(!engine.english_segment());
+    assert_eq!(engine.preedit(), None);
+
+    type_keys(&mut engine, "e");
+    assert_eq!(key(&mut engine, 16), None);
+    type_keys(&mut engine, "ok");
+    assert_preedit(&engine, "ㄍok", 3, 3);
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("ㄍok"));
+}
+
+#[test]
+fn prediction_requires_tab_and_adopts_only_the_suffix() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "5j/ e");
+    assert_eq!(engine.view(), "中ㄍ");
+    assert!(engine.inline_popup().starts_with('⇥'));
+    key(&mut engine, TAB);
+    assert!(engine
+        .inline_popup()
+        .lines()
+        .any(|line| line.ends_with('國')));
+    key(&mut engine, ESC);
+    assert_preedit(&engine, "中ㄍ", 2, 2);
+    assert!(engine.inline_popup().is_empty());
+    type_keys(&mut engine, "ji6");
+    assert_preedit(&engine, "中國", 2, 2);
+    key(&mut engine, ESC);
+
+    type_keys(&mut engine, "5j/ e");
+    key(&mut engine, TAB);
+    select_popup_text(&mut engine, "國");
+    assert_preedit(&engine, "中國", 2, 2);
+    key(&mut engine, DOWN);
+    assert_preedit(&engine, "中國", 1, 2);
+    key(&mut engine, ESC);
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("中國"));
+
+    type_keys(&mut engine, "5j/ e");
+    key(&mut engine, TAB);
+    assert_eq!(key(&mut engine, ENTER), None);
+    assert!(engine.preedit().unwrap().text.starts_with('中'));
+    assert!(key(&mut engine, ENTER).is_some());
+
+    type_keys(&mut engine, "5j/ e");
+    key(&mut engine, TAB);
+    type_keys(&mut engine, "ji6");
+    assert_preedit(&engine, "中國", 2, 2);
+    assert!(engine.inline_popup().is_empty());
+}
+
+#[test]
+fn mixed_input_and_prediction_switches_reload_across_instances() {
+    let dir = DataDir::new();
+    let mut settings = dir.engine();
+    let mut engine = dir.engine();
+    assert!(engine.mixed_input() && engine.prediction());
+    settings.toggle_mixed_input();
+    settings.toggle_prediction();
+    engine.refresh_mode();
+    assert!(!engine.mixed_input() && !engine.prediction());
+    assert!(!dir.engine().mixed_input() && !dir.engine().prediction());
+    type_keys(&mut engine, "5j/ e");
+    assert!(!engine.wants(TAB, false, false));
+    assert!(!engine.wants(16, false, false));
+    assert!(!engine.wants(b'A'.into(), true, false));
+    assert!(engine.inline_popup().is_empty());
+    settings.toggle_mixed_input();
+    settings.toggle_prediction();
+    engine.refresh_mode();
+    assert!(engine.mixed_input() && engine.prediction());
+    assert!(engine.wants(TAB, false, false));
+}
+
+#[test]
+fn inline_popup_preserves_phrase_picker_and_shows_notices_during_composition() {
+    let dir = DataDir::sample();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, ";;wait");
+    assert_eq!(engine.preedit(), None);
+    assert_eq!(engine.inline_popup(), engine.view());
+    assert_eq!(
+        key(&mut engine, ENTER).as_deref(),
+        Some("請稍候，我幫您確認。")
+    );
+    type_keys(&mut engine, "5j/ eji6");
+    fs::create_dir(dir.0.join("autoselect.txt")).unwrap();
+    engine.toggle_auto_select();
+    assert_preedit(&engine, "中國", 2, 2);
+    assert_eq!(engine.inline_popup(), "無法儲存自動選字設定");
 }
 
 #[test]
