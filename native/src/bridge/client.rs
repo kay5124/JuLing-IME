@@ -87,6 +87,7 @@ impl Session {
 }
 
 pub(crate) struct Runtime {
+    dir: PathBuf,
     local: Engine,
     remote: Option<Session>,
     retry: Option<Instant>,
@@ -95,7 +96,8 @@ pub(crate) struct Runtime {
 impl Runtime {
     pub fn new(dir: PathBuf) -> Self {
         Self {
-            local: Engine::new(dir),
+            local: Engine::new(dir.clone()),
+            dir,
             remote: None,
             retry: None,
         }
@@ -188,6 +190,9 @@ impl Runtime {
     pub fn horizontal(&self) -> bool {
         self.local.horizontal()
     }
+    pub fn memory_enabled(&self) -> bool {
+        self.local.memory_enabled()
+    }
     pub fn english_segment(&self) -> bool {
         self.mixed_input()
             && self.remote.as_ref().map_or_else(
@@ -278,6 +283,16 @@ impl Runtime {
                 let _ = self.request(REFRESH, 0, POINT::default());
             }
         }
+    }
+
+    /// 背景引擎不會回報 Engine 內的儲存錯誤，所以直接寫檔，再讓兩邊重讀。
+    pub fn change_memory(
+        &mut self,
+        save: impl FnOnce(&Path) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let saved = save(&self.dir);
+        self.refresh_mode();
+        saved
     }
 
     pub fn change(&mut self, toggle: fn(&mut Engine)) {

@@ -25,6 +25,18 @@ const CALLBACK: u32 = WM_APP + 1;
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
 const RETRY: usize = 1;
 const RETRY_MS: u32 = 2000;
+/// 不能和 Tool、Preference 的編號重複。
+const CLEAR_MEMORY: i32 = 21;
+const CLEAR_QUESTION: PCWSTR =
+    w!("要清除選字記憶嗎？\n\n句翎記住的選字會全部刪除，無法復原。\n話術庫和其他設定不會變動。");
+const CLEAR_FAILED: PCWSTR = w!("選字記憶沒有清除成功，請稍後再試一次。");
+
+type Ask = fn(HWND, PCWSTR, MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT;
+
+fn ask(window: HWND, text: PCWSTR, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    let style = style | MB_SETFOREGROUND;
+    unsafe { MessageBoxW(Some(window), text, w!("句翎注音"), style) }
+}
 
 pub type Notify = fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool;
 
@@ -39,8 +51,10 @@ struct App {
     settings: Option<PathBuf>,
     taskbar_created: u32,
     image: Cell<HICON>,
+    /// 選單或確認視窗開著；兩者都會處理訊息，期間不能再開一個。
     menu_open: Cell<bool>,
     closing: Cell<bool>,
+    ask: Cell<Ask>,
 }
 
 thread_local! {
@@ -172,8 +186,35 @@ impl App {
         }
         if let Some(item) = Preference::from_id(id) {
             self.switch(window, item, shown);
+        } else if id == CLEAR_MEMORY {
+            self.clear_memory(window);
+            if self.closing.get() {
+                return;
+            }
         }
         (self.notify)(NIM_SETFOCUS, &data(window, NOTIFY_ICON_DATA_FLAGS(0)));
+    }
+
+    fn clear_memory(&self, window: HWND) {
+        if self.menu_open.replace(true) {
+            return;
+        }
+        let ask = self.ask.get();
+        let style = MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING;
+        let answer = ask(window, CLEAR_QUESTION, style);
+        // 確認視窗開著時可能已被要求結束，視窗會跟著關閉。
+        if !self.closing.get() {
+            if answer == IDYES {
+                let dir = self.settings.as_deref();
+                if !dir.is_some_and(|dir| juling_engine::clear_memory(dir).is_ok()) {
+                    // 通知可能被勿擾模式擋下，失敗一定要看得到。
+                    ask(window, CLEAR_FAILED, MB_OK | MB_ICONERROR);
+                }
+            } else if answer.0 == 0 {
+                self.balloon(window, "無法顯示確認視窗，選字記憶沒有清除。");
+            }
+        }
+        self.menu_open.set(false);
     }
 
     /// 依使用者看到的勾選狀態切換；選單開著時別處改過，也以這次點選為準。
@@ -232,6 +273,12 @@ unsafe fn build_menu(shown: &Shown) -> Result<Menu> {
             &HSTRING::from(tool.label()),
         )?;
     }
+    AppendMenuW(
+        menu.0,
+        MF_STRING,
+        CLEAR_MEMORY as usize,
+        w!("清除選字記憶…(&D)"),
+    )?;
     // 粗體表示左鍵會做的事。
     SetMenuDefaultItem(menu.0, Tool::Settings as u32, 0)?;
     Ok(menu)
@@ -316,6 +363,7 @@ fn create(notify: Notify, dir: &Path, settings: Option<PathBuf>) -> Result<HWND>
             image: Cell::default(),
             menu_open: Cell::default(),
             closing: Cell::default(),
+            ask: Cell::new(ask),
         });
         // 必須是最上層視窗，才收得到工作列重建和登出通知。
         let window = CreateWindowExW(
@@ -454,6 +502,83 @@ mod tests {
         send(window, WM_CLOSE, 0, 0);
     }
 
+    thread_local! {
+        static ANSWER: Cell<MESSAGEBOX_RESULT> = const { Cell::new(IDNO) };
+        static ASKED: RefCell<Vec<(String, MESSAGEBOX_STYLE)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// 代替真正的確認視窗，只記錄內容。
+    fn answer(_: HWND, text: PCWSTR, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+        let text = unsafe { text.to_string() }.unwrap();
+        ASKED.with_borrow_mut(|asked| asked.push((text, style)));
+        ANSWER.get()
+    }
+
+    fn close_then_yes(window: HWND, _: PCWSTR, _: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+        send(window, WM_CLOSE, 0, 0);
+        IDYES
+    }
+
+    fn set_ask(ask: Ask) {
+        APP.with_borrow(|app| app.as_ref().unwrap().ask.set(ask));
+    }
+
+    #[test]
+    fn memory_is_cleared_only_after_an_explicit_yes() {
+        let folder = Folder::new("clear");
+        let file = folder.0.join("selection-memory.txt");
+        let saved = "off\t3\nabcd\t中文\n";
+        std::fs::write(&file, saved).unwrap();
+        let read = || std::fs::read_to_string(&file).unwrap();
+        let dir = Some(folder.0.clone());
+        let window = create(record, Path::new(r"C:\juling-tray-missing"), dir).unwrap();
+        set_ask(answer);
+        let shown = preferences::read(Some(&folder.0));
+        for reply in [IDNO, IDCANCEL] {
+            ANSWER.set(reply);
+            let calls = choose(window, CLEAR_MEMORY, &shown);
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, NIM_SETFOCUS.0);
+            assert_eq!(read(), saved);
+        }
+        ANSWER.set(MESSAGEBOX_RESULT(0));
+        let calls = choose(window, CLEAR_MEMORY, &shown);
+        assert!(calls[0].1.contains("沒有清除"));
+        assert_eq!(read(), saved);
+        let asked = ASKED.take();
+        assert_eq!(asked.len(), 3);
+        for (text, style) in asked {
+            assert!(text.contains("話術庫和其他設定不會變動"));
+            assert!(style.contains(MB_YESNO | MB_DEFBUTTON2));
+        }
+        ANSWER.set(IDYES);
+        choose(window, CLEAR_MEMORY, &shown);
+        assert_eq!(ASKED.take().len(), 1);
+        assert_eq!(read(), "off\t4\n");
+
+        std::fs::write(&file, saved).unwrap();
+        set_ask(close_then_yes);
+        choose(window, CLEAR_MEMORY, &shown);
+        assert_eq!(read(), saved);
+    }
+
+    #[test]
+    fn a_failed_clear_is_reported() {
+        let folder = Folder::new("clear-failed");
+        // 用資料夾佔住檔名，讓清除一定失敗。
+        std::fs::create_dir(folder.0.join("selection-memory.txt")).unwrap();
+        for dir in [Some(folder.0.clone()), None] {
+            let window = create(record, Path::new(r"C:\juling-tray-missing"), dir).unwrap();
+            set_ask(answer);
+            ANSWER.set(IDYES);
+            choose(window, CLEAR_MEMORY, &preferences::read(None));
+            let asked = ASKED.take();
+            assert_eq!(asked.len(), 2);
+            assert!(asked[1].0.contains("沒有清除成功"));
+            send(window, WM_CLOSE, 0, 0);
+        }
+    }
+
     fn send(window: HWND, message: u32, wparam: usize, lparam: isize) -> isize {
         unsafe { SendMessageW(window, message, Some(WPARAM(wparam)), Some(LPARAM(lparam))).0 }
     }
@@ -510,6 +635,7 @@ mod tests {
                 Some(false),
                 None,
                 Some(true),
+                Some(true),
             ];
             let mut shown = preferences::read(None);
             for (slot, value) in shown.iter_mut().zip(values) {
@@ -540,14 +666,26 @@ mod tests {
                     "中英混打(&M)",
                     "即時預測(&P)　目前無法使用",
                     "橫排候選(&H)",
+                    "選字記憶(&E)",
                     "",
                     "開啟設定(&S)",
                     "話術庫(&L)",
                     "檢查更新(&U)",
                     "",
-                    "一鍵重新啟用(&R)"
+                    "一鍵重新啟用(&R)",
+                    "清除選字記憶…(&D)"
                 ]
             );
+            let mut keys: Vec<_> = texts
+                .iter()
+                .filter_map(|text| text.split_once('&')?.1.chars().next())
+                .collect();
+            let count = keys.len();
+            keys.sort_unstable();
+            keys.dedup();
+            assert_eq!(keys.len(), count);
+            assert!(Tool::from_id(CLEAR_MEMORY).is_none());
+            assert!(Preference::from_id(CLEAR_MEMORY).is_none());
             let state = GetMenuState(menu.0, 0, MF_BYPOSITION);
             assert_ne!(state & MF_GRAYED.0, 0);
             assert_eq!(
