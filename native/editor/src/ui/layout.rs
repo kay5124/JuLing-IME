@@ -2,10 +2,16 @@
 
 use super::{paint::*, *};
 
+pub const BATCH_NOTE: &str = "只會處理左邊打勾的話術。換搜尋或分類後，看不到的會自動取消勾選。";
+pub const MOVE_NOTE: &str = "也可以輸入新名稱；選「未分類」會取消分類。";
+
 pub struct Content {
     pub broken: bool,
     pub draft: bool,
     pub resettable: bool,
+    /// 勾選的筆數；大於 0 時右欄是整理畫面。
+    pub batch: usize,
+    pub filled: bool,
     pub rows: bool,
     pub searching: bool,
     pub message: String,
@@ -25,7 +31,16 @@ pub struct Layout {
     pub foot: RECT,
     /// 沒有話術可列時，也在這塊顯示說明。
     pub list: RECT,
-    places: [Place; (LAST - FIRST + 1) as usize],
+    places: Places,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Places([Place; (LAST - FIRST + 1) as usize]);
+
+impl Default for Places {
+    fn default() -> Self {
+        Self([None; (LAST - FIRST + 1) as usize])
+    }
 }
 
 fn rect(left: i32, top: i32, width: i32, height: i32) -> RECT {
@@ -48,10 +63,16 @@ impl Layout {
             ..Default::default()
         };
 
-        let pane = (width * 36 / 100).clamp(d(280), d(380));
+        let pane = (width * 38 / 100).clamp(d(300), d(420));
         let edge = d(20);
         out.pane = rect(0, 0, pane, height);
-        out.list = rect(d(12), d(140), pane - d(12) - d(8), height - d(140) - d(12));
+        let list_top = d(if content.filled { 220 } else { 140 });
+        out.list = rect(
+            d(12),
+            list_top,
+            pane - d(12) - d(8),
+            height - list_top - d(12),
+        );
 
         let left = pane + d(32);
         let right = width - d(32);
@@ -71,7 +92,7 @@ impl Layout {
             return out;
         }
 
-        // 左欄：新增、匯入、搜尋、清單。
+        // 左欄：新增、匯入、搜尋、篩選、全選、清單。
         let import = button("匯入");
         let add = pane - edge * 2 - import - d(8);
         out.put(ADD, rect(edge, d(20), add, d(48)));
@@ -89,13 +110,33 @@ impl Layout {
                 rect(frame.right - side - gap, frame.top + gap, side, side),
             );
         }
+        if content.filled {
+            let top = frame.bottom + d(8);
+            let height = d(organize::combo_height(FILTER));
+            out.put(FILTER_LABEL, rect(edge, top, 0, 0));
+            out.put(FILTER, rect(edge, top, pane - edge * 2, height));
+        }
         if content.rows {
-            out.put(LIST, out.list);
+            // 與清單列同寬，勾選框才會上下對齊。
+            let list = out.list;
+            out.put(
+                CHECK_ALL,
+                rect(list.left, d(178), list.right - list.left, d(38)),
+            );
+            out.put(LIST, list);
+        } else if content.filled {
+            let w = button("顯示全部話術");
+            out.put(SHOW_ALL, rect(edge, list_top + d(72), w, d(44)));
         }
 
         // 右欄標題列；無框按鈕往右多讓出內距，文字才會對齊欄位右緣。
         let mut head_right = right + d(12);
-        if !content.draft {
+        let batch = content.batch > 0;
+        if batch {
+            let w = measure(&theme.body, "取消勾選", 0).cx + d(24);
+            out.put(UNTICK, rect(head_right - w, d(26), w, d(40)));
+            head_right -= w + d(4);
+        } else if !content.draft {
             for (id, label) in [(DELETE, "刪除"), (COPY, "複製成新話術")] {
                 let w = measure(&theme.body, label, 0).cx + d(24);
                 out.put(id, rect(head_right - w, d(26), w, d(40)));
@@ -125,6 +166,9 @@ impl Layout {
                 out.put(id, rect(x, row, w, tall));
                 x -= d(12);
             }
+        } else if batch {
+            let line = measure(&theme.body, "字", 0).cy;
+            out.put(STATUS, rect(left, row + (tall - line) / 2, wide, line));
         } else {
             let w = d(136);
             x -= w;
@@ -141,8 +185,32 @@ impl Layout {
             );
         }
 
-        // 欄位。
         let label = measure(&theme.strong, "字", 0).cy;
+        if batch {
+            let note = |text: &str| measure(&theme.small, text, wide).cy;
+            let field = d(organize::combo_height(MOVE));
+            let mut y = d(78);
+            out.put(BATCH_HINT, rect(left, y, wide, note(BATCH_NOTE)));
+            y += note(BATCH_NOTE) + d(22);
+            out.put(MOVE_LABEL, rect(left, y, wide, label));
+            y += label + d(8);
+            let go = button("移動").max(d(96));
+            let pick = (wide - go - d(12)).min(d(320));
+            out.put(MOVE, rect(left, y, pick, field));
+            out.put(MOVE_GO, rect(left + pick + d(12), y, go, field));
+            y += field + d(8);
+            out.put(MOVE_HINT, rect(left, y, wide, note(MOVE_NOTE)));
+            y += note(MOVE_NOTE) + d(22);
+            let star = button("加上星號") + d(24);
+            out.put(STAR_ON, rect(left, y, star, field));
+            out.put(STAR_OFF, rect(left + star + d(12), y, star, field));
+            y += field + d(22);
+            let w = button(&format!("刪除這 {} 則", content.batch));
+            out.put(DELETE_MANY, rect(left, y, w, field));
+            return out;
+        }
+
+        // 欄位。
         let mut y = d(84);
         let mut caption = |name: i32, error: i32, y: i32| {
             let text = if name == TITLE_LABEL {
@@ -161,12 +229,14 @@ impl Layout {
         caption(BODY_LABEL, BODY_ERROR, y);
         let body_top = y + label + d(8);
         let code_top = out.foot.top - d(38) - if asking { d(16) } else { d(4) };
+        let pick_height = d(organize::combo_height(CATEGORY));
+        let category_top = code_top - d(10) - pick_height;
         out.title_frame = rect(left, title_top, wide, d(46));
         out.body_frame = rect(
             left,
             body_top,
             wide,
-            (code_top - d(16) - body_top).max(d(60)),
+            (category_top - d(14) - body_top).max(d(60)),
         );
         out.put(TITLE, line_in(out.title_frame, d(12), d(12), input));
         let body = out.body_frame;
@@ -180,9 +250,21 @@ impl Layout {
             },
         );
 
-        // 代碼放最下面、字較小，不填也能存。
+        // 分類與代碼放最下面、字較小，不填也能存。
         let small = measure(&theme.small, "字", 0).cy;
         let name = measure(&theme.small, "快捷代碼", 0).cx;
+        let field = left + name + d(12);
+        let star = button("已標星號") + d(24);
+        let pick = (right - field - d(12) - star).min(d(280));
+        out.put(
+            CATEGORY_LABEL,
+            rect(left, category_top + (pick_height - small) / 2, name, small),
+        );
+        out.put(CATEGORY, rect(field, category_top, pick, pick_height));
+        out.put(
+            STAR,
+            rect(field + pick + d(12), category_top, star, pick_height),
+        );
         out.code_frame = rect(left + name + d(12), code_top, d(150), d(38));
         let code = out.code_frame;
         let small_top = code_top + (d(38) - small) / 2;
@@ -194,11 +276,11 @@ impl Layout {
     }
 
     fn put(&mut self, id: i32, area: RECT) {
-        self.places[(id - FIRST) as usize] = Some(area);
+        self.places.0[(id - FIRST) as usize] = Some(area);
     }
 
     pub fn controls(&self) -> Vec<(i32, Place)> {
-        (FIRST..).zip(self.places).collect()
+        (FIRST..).zip(self.places.0).collect()
     }
 
     /// 點在外框留白處也算點到欄位。

@@ -7,21 +7,24 @@ use std::sync::MutexGuard;
 #[derive(Default)]
 struct Shared {
     entries: RefCell<Vec<Entry>>,
+    tags: RefCell<Vec<Tag>>,
     incoming: RefCell<Vec<Entry>>,
     fail: Cell<bool>,
     picked: Cell<bool>,
     writes: Cell<usize>,
 }
 
-struct Fake(Rc<Shared>, Vec<Entry>);
+struct Fake(Rc<Shared>, Vec<Entry>, Vec<Tag>);
 
 impl Fake {
-    fn write(&self) -> Outcome<()> {
+    fn write(&mut self) -> Outcome<()> {
         if self.0.fail.get() {
             return Err("檔案剛被其他程式改過".into());
         }
+        self.2.resize(self.1.len(), Tag::default());
         self.0.writes.set(self.0.writes.get() + 1);
         *self.0.entries.borrow_mut() = self.1.clone();
+        *self.0.tags.borrow_mut() = self.2.clone();
         Ok(())
     }
 }
@@ -33,7 +36,47 @@ impl Store for Fake {
     fn suggest_code(&self) -> String {
         format!("reply-{}", "a".repeat(self.1.len() + 1))
     }
-    fn save(&mut self, index: Option<usize>, mut entry: Entry) -> Outcome<usize> {
+    fn category(&self, index: usize) -> &str {
+        &self.2[index].0
+    }
+    fn starred(&self, index: usize) -> bool {
+        self.2[index].1
+    }
+    fn categories(&self) -> Vec<String> {
+        let names: BTreeSet<_> = self.2.iter().map(|tag| tag.0.clone()).collect();
+        names.into_iter().filter(|name| !name.is_empty()).collect()
+    }
+    fn organize(
+        &mut self,
+        indices: &[usize],
+        category: Option<&str>,
+        starred: Option<bool>,
+    ) -> Outcome<()> {
+        for &index in indices.iter().filter(|_| !self.0.fail.get()) {
+            assert!(!self.1[index].code.is_empty());
+            if let Some(category) = category {
+                self.2[index].0 = category.into();
+            }
+            if let Some(starred) = starred {
+                self.2[index].1 = starred;
+            }
+        }
+        self.write()
+    }
+    fn delete_many(&mut self, indices: &[usize]) -> Outcome<()> {
+        for &index in indices.iter().rev().filter(|_| !self.0.fail.get()) {
+            self.1.remove(index);
+            self.2.remove(index);
+        }
+        self.write()
+    }
+    fn save(
+        &mut self,
+        index: Option<usize>,
+        mut entry: Entry,
+        category: &str,
+        starred: bool,
+    ) -> Outcome<usize> {
         if entry.code.is_empty() {
             entry.code = self.suggest_code();
         }
@@ -46,13 +89,12 @@ impl Store for Fake {
         } else {
             self.1[index] = entry;
         }
+        self.2.resize(self.1.len(), Tag::default());
+        self.2[index] = (category.into(), starred);
         self.write().map(|_| index)
     }
     fn delete(&mut self, index: usize) -> Outcome<()> {
-        if !self.0.fail.get() {
-            self.1.remove(index);
-        }
-        self.write()
+        self.delete_many(&[index])
     }
     fn preview_import(&mut self, _: &Path) -> Outcome<(usize, usize)> {
         let incoming = self.0.incoming.borrow();
@@ -115,7 +157,9 @@ fn bench(entries: Vec<Entry>) -> Bench {
                 return Err("話術檔第 3 行看不懂".into());
             }
             let entries = opened.entries.borrow().clone();
-            Ok(Box::new(Fake(opened.clone(), entries)) as Box<dyn Store>)
+            let mut tags = opened.tags.borrow().clone();
+            tags.resize(entries.len(), Tag::default());
+            Ok(Box::new(Fake(opened.clone(), entries, tags)) as Box<dyn Store>)
         }),
         Box::new(move |_| picked.picked.get().then(|| "話術.txt".into())),
     ));
@@ -214,7 +258,55 @@ impl Bench {
     }
 
     fn focused(&self) -> i32 {
-        unsafe { GetDlgCtrlID(GetFocus()) }
+        self.id_of(unsafe { GetFocus() })
+    }
+
+    /// 模擬從下拉選單選定一項；控制項本身不會為程式設定的選取送通知。
+    fn pick(&self, id: i32, label: &str) {
+        let combo = self.item(id);
+        let row = (0..send(combo, CB_GETCOUNT, 0, 0))
+            .find(|&row| organize::combo_text(combo, row).starts_with(label))
+            .unwrap_or_else(|| panic!("下拉選單 {id} 沒有「{label}」"));
+        send(combo, CB_SETCURSEL, row as usize, 0);
+        let notice = CBN_SELCHANGE << 16 | id as u32;
+        send(
+            self.hwnd.get(),
+            WM_COMMAND,
+            notice as usize,
+            combo.0 as isize,
+        );
+    }
+
+    /// 可輸入的下拉選單，字打在它裡面的 EDIT。
+    fn type_category(&self, id: i32, text: &str) {
+        let edit = unsafe { GetWindow(self.item(id), GW_CHILD) }.unwrap();
+        let text = HSTRING::from(text);
+        send(edit, EM_SETSEL, 0, -1);
+        send(edit, EM_REPLACESEL, 1, text.as_ptr() as isize);
+    }
+
+    fn press_list(&self, row: i32, x: i32) {
+        let dpi = self.theme().dpi;
+        let at = (dp(row * 68 + 30, dpi) << 16 | dp(x, dpi)) as isize;
+        for message in [WM_LBUTTONDOWN, WM_LBUTTONUP] {
+            let msg = MSG {
+                hwnd: self.item(LIST),
+                message,
+                lParam: LPARAM(at),
+                ..Default::default()
+            };
+            if !self.before(&msg) {
+                self.after(&msg);
+            }
+        }
+    }
+
+    fn ticked(&self) -> Vec<usize> {
+        self.ticks.borrow().iter().copied().collect()
+    }
+
+    fn tags(&self) -> Vec<Tag> {
+        self.disk.tags.borrow().clone()
     }
 
     fn rows(&self) -> isize {
@@ -237,7 +329,7 @@ impl Bench {
             let Some(area) = area.filter(|a| a.right > a.left) else {
                 continue;
             };
-            let flags = PRF_CLIENT | PRF_NONCLIENT | PRF_ERASEBKGND;
+            let flags = PRF_CLIENT | PRF_NONCLIENT | PRF_ERASEBKGND | PRF_CHILDREN;
             unsafe {
                 let saved = SaveDC(canvas.dc());
                 let _ = SetViewportOrgEx(canvas.dc(), area.left, area.top, None);
@@ -528,14 +620,15 @@ fn real_library_round_trip_from_controls_to_ime() {
     let read = || Library::open_at(dir.clone()).unwrap();
     let old = read().entries().to_vec();
     b.click(ADD);
-    let code = b.text(CODE);
-    assert!(!code.is_empty());
+    assert!(!b.text(CODE).is_empty());
+    let code = "hi";
+    b.enter(CODE, code);
     b.enter(TITLE, "進度");
     b.enter(BODY, "收到\r\n正在確認");
     b.click(SAVE);
     assert_eq!(
         read().entries().last(),
-        Some(&entry(&code, "進度", "收到\n正在確認"))
+        Some(&entry(code, "進度", "收到\n正在確認"))
     );
     b.click(IMPORT);
     assert!(matches!(
@@ -569,11 +662,402 @@ fn real_library_round_trip_from_controls_to_ime() {
     b.click(DELETE);
     b.click(ASK_A);
     assert_eq!(read().entries().len(), old.len() + 1);
+    b.clear_search();
+    b.type_category(CATEGORY, "進度");
+    b.click(STAR);
+    b.click(SAVE);
+    let saved = read();
+    let last = saved.entries().len() - 1;
+    assert_eq!((saved.category(last), saved.starred(last)), ("進度", true));
+    b.click(CHECK_ALL);
+    b.type_category(MOVE, "舊的");
+    b.click(MOVE_GO);
+    assert_eq!(read().categories(), ["舊的"]);
+    assert!(read().starred(last), "移動分類不影響星號");
+    b.click(CHECK_ALL);
+    b.click(DELETE_MANY);
+    b.click(ASK_A);
+    assert!(read().entries().is_empty() && read().categories().is_empty());
     drop(b);
-    for file in ["phrases.txt", ".phrases.lock", "incoming.txt"] {
-        std::fs::remove_file(dir.join(file)).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 五則依序：退款＋星號、退款、未分類、出貨、待修正。
+fn sorted() -> Bench {
+    let mut entries = samples();
+    entries[4].code.clear();
+    let b = bench(entries);
+    let tag = |name: &str, starred| (name.to_owned(), starred);
+    *b.disk.tags.borrow_mut() = vec![
+        tag("退款", true),
+        tag("退款", false),
+        tag("", false),
+        tag("出貨", false),
+        tag("", false),
+    ];
+    b.start();
+    b.open(0);
+    b
+}
+
+#[test]
+fn filters_combine_with_search() {
+    let b = sorted();
+    for (filter, rows) in [
+        ("全部話術（5）", 5),
+        ("星號（1）", 1),
+        ("未分類（1）", 1),
+        ("待修正（1）", 1),
+        ("退款（2）", 2),
+        ("出貨（1）", 1),
+    ] {
+        b.pick(FILTER, filter);
+        assert_eq!(b.rows(), rows, "{filter}");
     }
-    std::fs::remove_dir(dir).unwrap();
+    b.pick(FILTER, "退款");
+    b.enter(SEARCH, "工作天");
+    assert_eq!(*b.view.borrow(), [1]);
+    b.enter(SEARCH, "下午六點");
+    assert!(b.rows() == 0 && !b.visible(LIST) && !b.visible(CHECK_ALL));
+    b.click(SHOW_ALL);
+    assert_eq!((b.rows(), b.text(SEARCH)), (5, String::new()));
+}
+
+#[test]
+fn old_phrases_start_unsorted_and_one_can_be_filed_and_starred() {
+    let b = bench(samples());
+    assert_eq!(b.text(CATEGORY), "未分類");
+    b.pick(FILTER, "未分類（5）");
+    b.type_category(CATEGORY, "  招呼 ");
+    assert!(b.dirty());
+    b.click(STAR);
+    b.choose(1);
+    assert_eq!(*b.bar.borrow(), Bar::Ask(After::Select(1)));
+    b.click(ASK_C);
+    b.click(SAVE);
+    assert_eq!(b.tags()[0], ("招呼".into(), true));
+    assert_eq!(b.text(STATUS), "✓ 已存到「招呼」");
+    assert_eq!((b.rows(), b.current.get()), (4, Some(0)), "篩選要留著");
+    b.start();
+    b.open(0);
+    assert_eq!(
+        (b.text(CATEGORY).as_str(), b.text(STAR).as_str()),
+        ("招呼", "已標星號")
+    );
+    b.pick(CATEGORY, "未分類");
+    b.click(STAR);
+    b.click(SAVE);
+    assert_eq!(b.tags()[0], Tag::default());
+    assert_eq!(*b.filter.borrow(), Filter::Unsorted);
+}
+
+#[test]
+fn a_new_phrase_joins_the_category_being_viewed() {
+    let b = sorted();
+    b.pick(FILTER, "退款");
+    b.click(ADD);
+    assert_eq!(b.text(CATEGORY), "退款");
+    assert!(!b.dirty());
+    b.enter(TITLE, "新的");
+    b.enter(BODY, "內容");
+    b.click(SAVE);
+    assert_eq!((b.tags()[5].0.as_str(), b.rows()), ("退款", 3));
+    b.click(COPY);
+    assert_eq!(b.text(CATEGORY), "退款");
+}
+
+#[test]
+fn bad_category_names_are_explained_and_never_saved() {
+    let b = bench(samples());
+    for name in ["全部", "常用", "一二三四五六七八九十一二三四五六七"] {
+        b.type_category(CATEGORY, name);
+        b.click(SAVE);
+        assert!(matches!(*b.bar.borrow(), Bar::Notice(_)), "{name}");
+        b.click(ASK_A);
+        assert_eq!((b.focused(), b.disk.writes.get()), (CATEGORY, 0));
+    }
+    b.pick(CATEGORY, "輸入新分類");
+    b.new_category(CATEGORY);
+    assert_eq!((b.text(CATEGORY), b.focused()), (String::new(), CATEGORY));
+}
+
+#[test]
+fn ticking_rows_moves_stars_and_deletes_only_those() {
+    let b = sorted();
+    b.press_list(0, 20);
+    assert_eq!((b.ticked(), b.current.get()), (vec![0], Some(0)));
+    assert!(b.visible(MOVE) && !b.visible(TITLE) && !b.visible(SAVE) && !b.visible(DELETE));
+    b.press_list(3, 150);
+    assert_eq!(b.ticked(), [0, 3], "勾選中點整列也算");
+    assert_eq!(b.text(HEADING), "已勾選 2 則");
+    b.click(MOVE_GO);
+    assert!(matches!(*b.bar.borrow(), Bar::Notice(_)), "沒選分類不動作");
+    b.click(ASK_A);
+    b.type_category(MOVE, "常見問題");
+    b.click(MOVE_GO);
+    assert_eq!(b.text(STATUS), "✓ 2 則已移到「常見問題」");
+    assert_eq!(b.tags()[0], ("常見問題".into(), true));
+    assert_eq!((b.tags()[3].0.as_str(), b.ticked()), ("常見問題", vec![]));
+    assert_eq!((b.text(CATEGORY).as_str(), b.dirty()), ("常見問題", false));
+    b.press_list(1, 20);
+    b.press_list(2, 20);
+    b.click(STAR_ON);
+    assert!(b.tags()[1].1 && b.tags()[2].1);
+    b.press_list(1, 20);
+    b.click(STAR_OFF);
+    assert!(!b.tags()[1].1 && b.tags()[2].1);
+    b.press_list(0, 20);
+    b.pick(MOVE, "未分類");
+    b.click(MOVE_GO);
+    assert_eq!(b.tags()[0], (String::new(), true));
+    b.press_list(0, 20);
+    b.press_list(2, 20);
+    b.click(DELETE_MANY);
+    assert_eq!((b.focused(), b.stored().len()), (ASK_B, 5));
+    let question = b.text(STATUS);
+    assert!(
+        question.contains("共 2 則") && question.contains("請稍候"),
+        "{question}"
+    );
+    b.click(ASK_B);
+    assert_eq!((b.stored().len(), b.ticked()), (5, vec![0, 2]));
+    b.click(DELETE_MANY);
+    b.click(ASK_A);
+    let titles: Vec<_> = b.stored().into_iter().map(|e| e.title).collect();
+    assert_eq!(titles[..2], ["退款時間", "結束對話"]);
+    assert_eq!(
+        (titles.len(), b.text(STATUS).as_str()),
+        (3, "✓ 已刪除 2 則")
+    );
+    assert_eq!(b.text(TITLE), "退款時間");
+}
+
+#[test]
+fn narrowing_the_list_never_leaves_hidden_ticks() {
+    let b = sorted();
+    b.click(CHECK_ALL);
+    assert_eq!(b.ticked().len(), 5);
+    b.click(DELETE_MANY);
+    b.enter(SEARCH, "退款");
+    assert_eq!(*b.view.borrow(), [1]);
+    assert_eq!(b.ticked(), [1]);
+    assert!(!b.visible(ASK_A), "條件變了，刪除要重新確認");
+    assert_eq!(b.text(STATUS), "4 則看不到了，已取消勾選");
+    b.pick(FILTER, "出貨");
+    assert!(b.ticked().is_empty() && b.visible(TITLE));
+    b.enter(SEARCH, "");
+    b.click(CHECK_ALL);
+    assert_eq!(b.ticked(), [3], "全選只選目前列出的");
+    b.click(DELETE_MANY);
+    b.click(ASK_A);
+    assert_eq!(b.stored().len(), 4);
+    assert_eq!((b.filter.borrow().clone(), b.rows()), (Filter::All, 4));
+    b.click(DELETE);
+    b.enter(SEARCH, "服務");
+    assert_eq!(*b.bar.borrow(), Bar::Idle);
+    b.set_focus(LIST);
+    b.key(VK_DELETE, false, false);
+    assert_eq!(*b.bar.borrow(), Bar::Idle, "左邊沒列出的話術不從清單刪除");
+}
+
+#[test]
+fn ticking_protects_unsaved_text() {
+    let b = bench(samples());
+    b.enter(BODY, "改到一半");
+    b.press_list(2, 20);
+    assert_eq!(*b.bar.borrow(), Bar::Ask(After::Tick(2)));
+    assert!(b.ticked().is_empty() && b.visible(BODY));
+    b.click(ASK_C);
+    assert_eq!(b.text(BODY), "改到一半");
+    b.press_list(2, 20);
+    b.click(ASK_A);
+    assert_eq!(
+        (b.stored()[0].text.as_str(), b.ticked()),
+        ("改到一半", vec![2])
+    );
+    b.click(UNTICK);
+    assert!(b.visible(BODY) && b.text(BODY) == "改到一半");
+    b.enter(BODY, "不要的");
+    b.click(CHECK_ALL);
+    b.click(ASK_B);
+    assert_eq!(b.ticked().len(), 5);
+    b.click(CHECK_ALL);
+    assert!(b.ticked().is_empty() && !b.dirty());
+    assert_eq!(b.text(BODY), "改到一半");
+}
+
+#[test]
+fn saving_before_select_all_never_widens_the_selection() {
+    let b = bench(samples());
+    b.enter(SEARCH, "退款");
+    b.choose(0);
+    b.enter(TITLE, "改名");
+    b.enter(BODY, "內容");
+    b.enter(CODE, "other");
+    b.click(CHECK_ALL);
+    b.click(ASK_A);
+    assert_eq!((b.rows(), b.ticked()), (5, vec![]));
+}
+
+#[test]
+fn failed_batches_keep_phrases_and_ticks() {
+    let b = sorted();
+    b.press_list(0, 20);
+    b.press_list(1, 20);
+    b.type_category(MOVE, "別的");
+    b.disk.fail.set(true);
+    b.click(MOVE_GO);
+    assert!(matches!(*b.bar.borrow(), Bar::Failed(_)));
+    b.click(ASK_A);
+    assert_eq!((b.ticked(), b.text(MOVE).as_str()), (vec![0, 1], "別的"));
+    b.click(DELETE_MANY);
+    b.click(ASK_A);
+    assert!(b.text(STATUS).contains("沒有刪除成功"));
+    assert_eq!((b.stored().len(), b.ticked()), (5, vec![0, 1]));
+    b.disk.fail.set(false);
+    b.click(ASK_B);
+    assert!(b.ticked().is_empty(), "重新讀取後不沿用舊勾選");
+}
+
+#[test]
+fn pending_phrases_can_be_deleted_but_not_sorted() {
+    let b = sorted();
+    b.press_list(3, 20);
+    b.press_list(4, 20);
+    b.click(STAR_ON);
+    assert!(b.text(STATUS).contains("1 則「待修正」"));
+    assert_eq!(b.disk.writes.get(), 0);
+    b.click(ASK_A);
+    b.click(DELETE_MANY);
+    b.click(ASK_A);
+    assert_eq!(b.stored().len(), 3);
+}
+
+#[test]
+fn deleting_everything_leads_to_a_new_phrase() {
+    let b = bench(samples());
+    b.click(CHECK_ALL);
+    b.click(DELETE_MANY);
+    b.click(ASK_A);
+    assert!(b.stored().is_empty());
+    assert_eq!((b.text(HEADING).as_str(), b.focused()), ("新增話術", TITLE));
+    for id in [FILTER, CHECK_ALL, LIST, SHOW_ALL] {
+        assert!(!b.visible(id), "{id}");
+    }
+    assert!(b.visible(IMPORT) && b.visible(ADD));
+}
+
+#[test]
+fn batches_work_from_the_keyboard() {
+    let b = bench(samples());
+    let press = |key| b.key(key, false, false);
+    b.set_focus(LIST);
+    send(b.item(LIST), LB_SETCURSEL, 1, 0);
+    press(VK_SPACE);
+    assert_eq!((b.ticked(), b.focused()), (vec![1], LIST));
+    b.choose(3);
+    assert_eq!(b.ticked(), [1], "方向鍵只移動位置");
+    press(VK_SPACE);
+    assert_eq!(b.ticked(), [1, 3]);
+    let mut seen = Vec::new();
+    while b.focused() != SEARCH {
+        press(VK_TAB);
+        seen.push(b.focused());
+        assert!(seen.len() < 20);
+    }
+    assert_eq!(
+        seen,
+        [
+            MOVE,
+            MOVE_GO,
+            STAR_ON,
+            STAR_OFF,
+            DELETE_MANY,
+            UNTICK,
+            SEARCH
+        ]
+    );
+    b.set_focus(MOVE);
+    b.type_category(MOVE, "鍵盤");
+    press(VK_RETURN);
+    assert_eq!((b.tags()[3].0.as_str(), b.focused()), ("鍵盤", LIST));
+    b.key(VK_A, true, false);
+    assert_eq!(b.ticked().len(), 5);
+    b.key(VK_S, true, false);
+    press(VK_DELETE);
+    assert_eq!(*b.bar.borrow(), Bar::DeleteMany);
+    press(VK_ESCAPE);
+    assert_eq!((b.ticked().len(), b.focused()), (5, LIST));
+    press(VK_ESCAPE);
+    assert!(b.ticked().is_empty() && b.stored().len() == 5);
+}
+
+#[test]
+fn opened_dropdowns_apply_only_the_chosen_item() {
+    on_private_desktop(|| {
+        let b = sorted();
+        b.show();
+        let key = |id: i32, key: VIRTUAL_KEY| {
+            b.set_focus(id);
+            assert!(!b.dropped(id) || !b.key(key, false, false));
+            send(unsafe { GetFocus() }, WM_KEYDOWN, key.0 as usize, 0);
+        };
+        b.click(CHECK_ALL);
+        b.set_focus(FILTER);
+        b.key(VK_RETURN, false, false);
+        assert!(b.dropped(FILTER));
+        send(b.item(FILTER), WM_KEYDOWN, VK_DOWN.0 as usize, 0);
+        assert_eq!(b.ticked().len(), 5, "只是路過，還不套用");
+        key(FILTER, VK_RETURN);
+        assert!(!b.dropped(FILTER));
+        assert_eq!(*b.filter.borrow(), Filter::Starred);
+        assert_eq!(b.ticked(), [0]);
+        b.click(UNTICK);
+        b.show_all();
+
+        b.open(3);
+        send(b.item(CATEGORY), CB_SHOWDROPDOWN, 1, 0);
+        b.set_focus(CATEGORY);
+        while b.text(CATEGORY) != "退款" {
+            send(unsafe { GetFocus() }, WM_KEYDOWN, VK_DOWN.0 as usize, 0);
+        }
+        key(CATEGORY, VK_RETURN);
+        assert!(!b.dropped(CATEGORY) && b.dirty());
+        assert_eq!(b.disk.writes.get(), 0, "展開時的 Enter 只是選定");
+        b.key(VK_RETURN, false, false);
+        assert_eq!(b.tags()[3].0, "退款");
+
+        b.set_focus(BODY);
+        b.open(1);
+        let mut range = (0u32, 0u32);
+        let edit = unsafe { GetWindow(b.item(CATEGORY), GW_CHILD) }.unwrap();
+        send(
+            edit,
+            EM_GETSEL,
+            &raw mut range.0 as usize,
+            &raw mut range.1 as isize,
+        );
+        assert_eq!(range.0, range.1, "沒有焦點時不反白");
+    });
+}
+
+#[test]
+fn ticking_far_down_keeps_the_scroll_position() {
+    let many = (0..60)
+        .map(|n| {
+            entry(
+                &format!("c-{}", "a".repeat(n + 1)),
+                &format!("第{n}則"),
+                "內容",
+            )
+        })
+        .collect();
+    let b = bench(many);
+    send(b.item(LIST), LB_SETTOPINDEX, 30, 0);
+    let top = send(b.item(LIST), LB_GETTOPINDEX, 0, 0);
+    b.press_list(1, 20);
+    assert_eq!(b.ticked(), [top as usize + 1]);
+    assert_eq!(send(b.item(LIST), LB_GETTOPINDEX, 0, 0), top);
 }
 
 #[test]
@@ -641,7 +1125,10 @@ fn everything_works_from_the_keyboard() {
     }
     assert_eq!(
         seen,
-        [SEARCH, ADD, IMPORT, LIST, TITLE, BODY, CODE, SAVE, COPY, DELETE]
+        [
+            SEARCH, ADD, IMPORT, FILTER, CHECK_ALL, LIST, TITLE, BODY, CATEGORY, STAR, CODE, SAVE,
+            COPY, DELETE
+        ]
     );
     b.enter(SEARCH, "服務");
     press(VK_RETURN);
@@ -721,6 +1208,12 @@ fn controls_never_overlap_or_leave_the_window() {
         }
         let theme = b.theme();
         for (id, area) in areas {
+            if COMBOS.contains(&id) {
+                let mut actual = RECT::default();
+                unsafe { GetWindowRect(b.item(id), &mut actual) }.unwrap();
+                let (actual, planned) = (actual.bottom - actual.top, area.bottom - area.top);
+                assert_eq!(actual, planned, "{name} 下拉選單 {id} 的收合高度");
+            }
             if BUTTONS.contains(&id) && id != CLEAR {
                 let text = measure(&theme.strong, &b.text(id), 0).cx;
                 assert!(area.right - area.left >= text, "{name} 按鈕 {id} 文字被截");
@@ -751,7 +1244,19 @@ fn controls_never_overlap_or_leave_the_window() {
             b.draft(None);
             b.enter(SEARCH, "退款");
             check(&name);
+            b.enter(SEARCH, "沒有這個");
+            check(&name);
             b.clear_search();
+            b.tick_all();
+            for bar in [
+                Bar::Idle,
+                Bar::DeleteMany,
+                Bar::Failed("沒有整理成功：檔案剛被其他程式改過\n話術和勾選都還在。".into()),
+            ] {
+                b.set_bar(bar);
+                check(&format!("{name} 整理"));
+            }
+            b.untick();
         }
     }
 }
@@ -853,6 +1358,9 @@ fn snapshots() {
 fn write_snapshots() {
     let dir = PathBuf::from(std::env::var_os("EDITOR_SNAPSHOT_DIR").unwrap());
     let b = bench(samples());
+    let tags = [("退款", true), ("退款", false), ("", false), ("出貨", true)];
+    *b.disk.tags.borrow_mut() = tags.map(|(name, star)| (name.into(), star)).to_vec();
+    b.start();
     b.show();
     let shoot = |name: &str| {
         let (width, height, pixels) = b.render();
@@ -902,6 +1410,21 @@ fn write_snapshots() {
         b.enter(SEARCH, "找不到的字");
         shoot(&format!("{theme}-nothing"));
         b.clear_search();
+        b.open(0);
+        for index in [0, 1, 3] {
+            b.tick(index);
+        }
+        b.type_category(MOVE, "常見問題");
+        shoot(&format!("{theme}-batch"));
+        b.set_bar(Bar::DeleteMany);
+        shoot(&format!("{theme}-batch-delete"));
+        b.resize(760, 580, 144);
+        shoot(&format!("{theme}-batch-small-150"));
+        b.resize(960, 680, 96);
+        b.untick();
+        b.pick(FILTER, "退款");
+        shoot(&format!("{theme}-filter"));
+        b.show_all();
         b.open(0);
         b.set_bar(Bar::Done("✓ 已儲存".into()));
         b.resize(760, 580, 144);
