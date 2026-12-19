@@ -14,6 +14,30 @@ const STARTER: &str = concat!(
     "thanks|致謝|謝謝您的耐心等候。\r\n",
 );
 
+pub fn read_auto_select(dir: &Path) -> io::Result<bool> {
+    match fs::read_to_string(dir.join("autoselect.txt")) {
+        Ok(value) => match value.trim() {
+            "on" => Ok(true),
+            "off" => Ok(false),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "自動選字設定無效",
+            )),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn save_auto_select(dir: &Path, value: bool) -> io::Result<()> {
+    write_new(
+        dir,
+        "autoselect.txt",
+        if value { "on" } else { "off" },
+        true,
+    )
+}
+
 pub fn read_mode(dir: &Path) -> io::Result<bool> {
     match fs::read_to_string(dir.join("mode.txt")) {
         Ok(value) => Ok(value.trim_start_matches('\u{feff}').trim() == "simplified"),

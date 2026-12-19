@@ -36,6 +36,25 @@ const READINGS: Index = Index {
     offsets: include_bytes!(concat!(env!("OUT_DIR"), "/readings.offsets")),
     data: include_bytes!(concat!(env!("OUT_DIR"), "/readings.data")),
 };
+const CONTEXT: Index = Index {
+    offsets: include_bytes!(concat!(env!("OUT_DIR"), "/context.offsets")),
+    data: include_bytes!(concat!(env!("OUT_DIR"), "/context.data")),
+};
+
+pub fn affinity(a: Option<char>, b: Option<char>) -> f64 {
+    let (Some(a), Some(b)) = (a, b) else {
+        return 0.0;
+    };
+    let mut bytes = [0; 8];
+    let n = a.encode_utf8(&mut bytes).len();
+    let n = n + b.encode_utf8(&mut bytes[n..]).len();
+    CONTEXT
+        .get(&bytes[..n])
+        .and_then(|count| count.parse::<f64>().ok())
+        .unwrap_or_default()
+        * 0.025
+}
+
 pub const MAX_SPAN: usize = include!(concat!(env!("OUT_DIR"), "/max_span.rs"));
 
 pub fn has_reading(key: &[u8]) -> bool {

@@ -26,7 +26,7 @@ impl Picker {
             if error.kind() == io::ErrorKind::InvalidData {
                 error.to_string()
             } else {
-                "無法讀取小麥話術庫".into()
+                "無法讀取句翎話術庫".into()
             }
         })?;
         let mut codes = BTreeSet::new();

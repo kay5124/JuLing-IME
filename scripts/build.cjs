@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const root = path.resolve(__dirname, "..");
 const upstream = path.join(root, "vendor/McBopomofoWeb");
-const output = path.join(root, "dist/Wheat");
+const output = path.join(root, "dist/JuLing");
 process.chdir(upstream);
 const webpack = require("../vendor/McBopomofoWeb/node_modules/webpack");
 const config = require("../vendor/McBopomofoWeb/webpack.config.pime.js");
@@ -26,7 +26,7 @@ webpack(config, (error, stats) => {
   const manifest = require(path.join(assets, "ime.json"));
   Object.assign(manifest, {
     guid: "{3488368D-B46A-42C6-9AA8-892270ABE8C0}",
-    name: "小麥注音・話術",
+    name: "句翎注音",
     version: require("../package.json").version,
     configTool: "", configToolParams: "", configToolDir: ""
   });

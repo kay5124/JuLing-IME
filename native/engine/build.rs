@@ -16,16 +16,16 @@ const SPECIAL_PREFIXES: [&str; 7] = [
 ];
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=WHEAT_ROOT");
+    println!("cargo:rerun-if-env-changed=JULING_ROOT");
     println!("cargo:rerun-if-changed=LICENSE-McBopomofo.txt");
-    let root = env::var_os("WHEAT_ROOT")
+    let root = env::var_os("JULING_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../.."));
     let path = root.join(DICTIONARY);
     println!("cargo:rerun-if-changed={}", path.display());
     let source = fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!(
-            "無法讀取 {}，請初始化上游詞庫或設定 WHEAT_ROOT：{error}",
+            "無法讀取 {}，請初始化上游詞庫或設定 JULING_ROOT：{error}",
             path.display()
         )
     });
@@ -41,6 +41,33 @@ fn main() {
     fs::write(out.join("max_span.rs"), max_span.to_string()).unwrap();
     write_index(&out, "words", data.iter());
     write_index(&out, "readings", readings.iter());
+    write_index(&out, "context", context_index(&data).iter());
+}
+
+fn context_index(data: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut pairs = BTreeMap::new();
+    for (key, values) in data {
+        if is_special(key) || key.len() < 6 {
+            continue;
+        }
+        let mut tokens = values.split_ascii_whitespace();
+        while let Some(word) = tokens.next() {
+            let weight: f64 = tokens.next().unwrap().parse().unwrap();
+            if weight <= -7.5 || word.chars().count() * 2 != key.len() {
+                continue;
+            }
+            for (left, right) in word.chars().zip(word.chars().skip(1)) {
+                if !left.is_ascii() && !right.is_ascii() {
+                    *pairs.entry((left, right)).or_insert(0u32) += 1;
+                }
+            }
+        }
+    }
+    pairs
+        .into_iter()
+        .filter(|(_, count)| *count >= 4)
+        .map(|((a, b), count)| (format!("{a}{b}"), count.min(16).to_string()))
+        .collect()
 }
 
 fn parse(source: &str) -> Result<BTreeMap<String, String>, &'static str> {

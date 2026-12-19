@@ -10,7 +10,7 @@ use windows::{
 
 fn main() -> Result<()> {
     let base =
-        PathBuf::from(std::env::var_os("WHEAT_TEST_DIR").expect("isolated test folder required"));
+        PathBuf::from(std::env::var_os("JULING_TEST_DIR").expect("isolated test folder required"));
     assert!(base.is_absolute() && !base.exists());
     std::fs::create_dir_all(&base).unwrap();
     std::env::set_var("APPDATA", &base);
@@ -21,7 +21,7 @@ fn main() -> Result<()> {
         .unwrap()
         .parent()
         .unwrap()
-        .join("wheat_tip.dll");
+        .join("juling_tip.dll");
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let module = LoadLibraryW(&HSTRING::from(dll.as_os_str()))?;

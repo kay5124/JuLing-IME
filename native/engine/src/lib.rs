@@ -1,6 +1,7 @@
 mod bopomofo;
 mod candidates;
 mod composition;
+mod context;
 mod conversion;
 mod dictionary;
 mod keys;
@@ -42,14 +43,20 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(dir: PathBuf) -> Self {
-        let (simplified, notice) = match storage::read_mode(&dir) {
+        let (simplified, mut notice) = match storage::read_mode(&dir) {
             Ok(mode) => (mode, None),
-            Err(_) => (false, Some("無法讀取小麥簡繁設定".into())),
+            Err(_) => (false, Some("無法讀取句翎簡繁設定".into())),
         };
+        let auto_select = storage::read_auto_select(&dir).unwrap_or_else(|_| {
+            notice = Some("無法讀取自動選字設定".into());
+            false
+        });
+        let mut composition = Composition::default();
+        composition.auto_select = auto_select;
         Self {
             dir,
             simplified,
-            composition: Composition::default(),
+            composition,
             candidates: None,
             phrases: None,
             notice,
@@ -127,7 +134,9 @@ impl Engine {
     }
 
     pub fn clear(&mut self) {
+        let auto_select = self.composition.auto_select;
         self.composition = Composition::default();
+        self.composition.auto_select = auto_select;
         self.candidates = None;
         self.phrases = None;
         self.notice = None;
@@ -155,9 +164,34 @@ impl Engine {
     }
 
     pub fn refresh_mode(&mut self) {
+        match storage::read_auto_select(&self.dir) {
+            Ok(value) => self.set_auto_select(value),
+            Err(_) => self.notice = Some("無法讀取自動選字設定".into()),
+        }
         match storage::read_mode(&self.dir) {
             Ok(mode) => self.simplified = mode,
-            Err(_) => self.notice = Some("無法讀取小麥簡繁設定".into()),
+            Err(_) => self.notice = Some("無法讀取句翎簡繁設定".into()),
+        }
+    }
+
+    pub fn auto_select(&self) -> bool {
+        self.composition.auto_select
+    }
+
+    fn set_auto_select(&mut self, value: bool) {
+        if self.composition.auto_select != value {
+            self.composition.auto_select = value;
+            self.candidates = None;
+        }
+    }
+
+    pub fn toggle_auto_select(&mut self) {
+        let value = !self.auto_select();
+        if storage::save_auto_select(&self.dir, value).is_ok() {
+            self.set_auto_select(value);
+            self.notice = None;
+        } else {
+            self.notice = Some("無法儲存自動選字設定".into());
         }
     }
 
@@ -171,7 +205,7 @@ impl Engine {
                     picker.search(mode);
                 }
             }
-            Err(_) => self.notice = Some("無法儲存小麥簡繁設定".into()),
+            Err(_) => self.notice = Some("無法儲存句翎簡繁設定".into()),
         }
     }
 

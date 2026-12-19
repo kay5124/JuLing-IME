@@ -19,6 +19,7 @@ pub struct Candidates {
 
 #[derive(Default)]
 pub struct Composition {
+    pub auto_select: bool,
     pub pending: Syllable,
     syllables: Vec<[u8; 2]>,
     fixed: Vec<Word>,
@@ -226,6 +227,25 @@ impl Composition {
             end = step.start;
         }
         result.reverse();
+        if self.auto_select && result.len() > 1 {
+            self.rerank(&mut result);
+        }
         result
+    }
+
+    fn rerank(&self, words: &mut [Word]) {
+        let mut fixed = self.fixed.iter().peekable();
+        for i in 0..words.len() {
+            let word = &words[i];
+            if fixed.next_if(|f| f.span == word.span).is_some() {
+                continue;
+            }
+            let left = i.checked_sub(1).map(|j| words[j].text).unwrap_or_default();
+            let right = words.get(i + 1).map(|w| w.text).unwrap_or_default();
+            let key = self.syllables[word.span.clone()].as_flattened();
+            if let Some(text) = crate::context::select(key, left, right) {
+                words[i].text = text;
+            }
+        }
     }
 }

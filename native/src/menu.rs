@@ -32,7 +32,7 @@ impl ITfLangBarItem_Impl for Menu_Impl {
         for (out, c) in info
             .szDescription
             .iter_mut()
-            .zip("小麥注音・話術".encode_utf16())
+            .zip(DISPLAY_NAME.encode_utf16())
         {
             *out = c
         }
@@ -48,7 +48,7 @@ impl ITfLangBarItem_Impl for Menu_Impl {
         Ok(())
     }
     fn GetTooltipString(&self) -> Result<BSTR> {
-        Ok("小麥注音・話術　Ctrl + ;".into())
+        Ok(BSTR::from(format!("{DISPLAY_NAME}　Ctrl + ;").as_str()))
     }
 }
 
@@ -58,6 +58,7 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
     }
     fn InitMenu(&self, menu: Ref<ITfMenu>) -> Result<()> {
         let simple = self.state.engine.borrow().simplified();
+        let auto = self.state.engine.borrow().auto_select();
         let items = [
             (
                 1,
@@ -68,6 +69,14 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
                 },
             ),
             (2, "編輯話術庫…　Ctrl+Shift+;"),
+            (
+                4,
+                if auto {
+                    "關閉自動選字"
+                } else {
+                    "開啟自動選字"
+                },
+            ),
             (
                 3,
                 if self.state.english.get() {
@@ -95,6 +104,7 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
         match id {
             1 => self.state.toggle(),
             2 => self.state.edit(),
+            4 => self.state.toggle_auto_select(),
             3 => {
                 self.state.reset();
                 self.state.change_language();

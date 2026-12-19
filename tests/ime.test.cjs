@@ -3,9 +3,15 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-process.env.APPDATA = fs.mkdtempSync(path.join(os.tmpdir(), "wheat-test-"));
-const ime = require("../dist/Wheat/index.js");
+process.env.APPDATA = fs.mkdtempSync(path.join(os.tmpdir(), "juling-test-"));
+const ime = require("../dist/JuLing/index.js");
 const file = path.join(process.env.APPDATA, "PIME", "Wheat", "phrases.txt");
+
+test("輸入法以句翎注音顯示，保留既有設定檔識別碼", () => {
+  const manifest = require("../dist/JuLing/ime.json");
+  assert.equal(manifest.name, "句翎注音");
+  assert.equal(manifest.guid, "{3488368D-B46A-42C6-9AA8-892270ABE8C0}");
+});
 
 function client() {
   let state = {env: {isWindows8Above: true}}, seqNum = 0;

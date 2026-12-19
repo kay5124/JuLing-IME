@@ -1,9 +1,9 @@
+use juling_engine::Engine;
 use std::{
     fs,
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
 };
-use wheat_engine::Engine;
 
 const ENTER: u16 = 0x0D;
 const TAB: u16 = 0x09;
@@ -21,7 +21,7 @@ impl DataDir {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "wheat-engine-{}-{}",
+            "juling-engine-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -57,6 +57,68 @@ fn type_keys(engine: &mut Engine, text: &str) {
         };
         assert_eq!(key(engine, vk), None);
     }
+}
+
+#[test]
+fn contextual_homophones_stay_in_the_preview_and_commit() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    for (keys, expected) in [
+        ("au/6wu0 y94vu. ", "明天再修"),
+        ("vu04y94y94ru8 ", "現在在家"),
+        ("su3y94ru8 ", "你在家"),
+    ] {
+        type_keys(&mut engine, keys);
+        assert_eq!(engine.view(), expected);
+        assert_eq!(key(&mut engine, ENTER).as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn manual_choice_wins_and_auto_selection_is_remembered() {
+    let dir = DataDir::new();
+    let mut first = dir.engine();
+    let mut second = dir.engine();
+    assert!(first.auto_select());
+    type_keys(&mut first, "au/6wu0 y94");
+    key(&mut first, DOWN);
+    key(&mut first, b'1'.into());
+    type_keys(&mut first, "vu. ");
+    assert_eq!(key(&mut first, ENTER).as_deref(), Some("明天在修"));
+    type_keys(&mut first, "au/6wu0 y94vu. ");
+    assert_eq!(first.view(), "明天再修");
+    first.toggle_auto_select();
+    assert_eq!(first.view(), "明天在修");
+    first.clear();
+    assert!(!first.auto_select());
+    assert!(!dir.engine().auto_select());
+    second.refresh_mode();
+    assert!(!second.auto_select());
+    second.toggle_auto_select();
+    first.refresh_mode();
+    assert!(first.auto_select());
+    assert!(dir.engine().auto_select());
+    assert_eq!(
+        fs::read_to_string(dir.0.join("autoselect.txt")).unwrap(),
+        "on"
+    );
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}
+
+#[test]
+fn auto_select_does_not_modify_phrases_or_lose_unsaved_settings() {
+    let dir = DataDir::new();
+    fs::write(dir.0.join("phrases.txt"), "test|測試|明天在修 A00001 2,345").unwrap();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, ";;test");
+    assert_eq!(
+        key(&mut engine, ENTER).as_deref(),
+        Some("明天在修 A00001 2,345")
+    );
+    fs::create_dir(dir.0.join("autoselect.txt")).unwrap();
+    engine.toggle_auto_select();
+    assert!(engine.auto_select());
+    assert!(engine.view().contains("無法儲存自動選字設定"));
 }
 
 #[test]

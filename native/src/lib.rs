@@ -14,6 +14,7 @@ mod popup;
 mod registration;
 mod service;
 
+const DISPLAY_NAME: &str = "句翎注音";
 const CLASS: GUID = GUID::from_u128(0x8bf77cca_4f46_4b48_a3af_28a42a7df711);
 const PROFILE: GUID = GUID::from_u128(0xb187a974_b757_4150_8886_2de4c85c3817);
 static LIVE: AtomicUsize = AtomicUsize::new(0);

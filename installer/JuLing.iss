@@ -1,21 +1,22 @@
-﻿#define Ver "0.2.0"
+﻿#define Ver "0.3.0"
 #define ClassId "{{8BF77CCA-4F46-4B48-A3AF-28A42A7DF711}"
 #define ComPath "Software\Classes\CLSID\" + ClassId
 [Setup]
 AppId={{27D60287-4E75-4B2E-BF22-CF804C5BD477}
-AppName=小麥注音・話術
+AppName=句翎注音
 AppVersion={#Ver}
 AppPublisher=kay5124
-AppPublisherURL=https://github.com/kay5124/Wheat-IME
-DefaultDirName={autopf}\WheatIME
+AppPublisherURL=https://github.com/kay5124/JuLing-IME
+DefaultDirName={autopf}\JuLingIME
 DisableDirPage=yes
 DisableProgramGroupPage=yes
-UsePreviousAppDir=no
-UninstallDisplayIcon={app}\Wheat.ico
+UsePreviousAppDir=yes
+UninstallDisplayIcon={app}\JuLing.ico
 OutputDir=..\dist
-OutputBaseFilename=Wheat-IME-Setup
+OutputBaseFilename=JuLing-IME-Setup
 SetupIconFile=..\vendor\McBopomofoWeb\output\pime\icon.ico
 VersionInfoVersion={#Ver}.0
+VersionInfoProductName=句翎注音
 WizardStyle=modern
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
@@ -29,21 +30,23 @@ ChangesAssociations=yes
 SetupLogging=no
 
 [Files]
+Source: "..\native\target\x86_64-pc-windows-msvc\release\juling-update.exe"; DestDir: "{app}"; DestName: "JuLingUpdate-{#Ver}.exe"; Flags: ignoreversion uninsrestartdelete
 Source: "..\vendor\McBopomofoWeb\output\pime\icons\traC.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\vendor\McBopomofoWeb\output\pime\icons\simC.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\vendor\McBopomofoWeb\output\pime\icons\eng.ico"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\vendor\McBopomofoWeb\output\pime\icon.ico"; DestDir: "{app}"; DestName: "Wheat.ico"; Flags: ignoreversion
+Source: "..\vendor\McBopomofoWeb\output\pime\icon.ico"; DestDir: "{app}"; DestName: "JuLing.ico"; Flags: ignoreversion
 Source: "..\vendor\McBopomofoWeb\LICENSE.txt"; DestDir: "{app}"; DestName: "McBopomofo-LICENSE.txt"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; DestName: "README.txt"; Flags: ignoreversion
-Source: "..\native\target\i686-pc-windows-msvc\release\wheat_tip.dll"; DestDir: "{app}"; DestName: "Wheat32-{#Ver}.dll"; Flags: ignoreversion uninsrestartdelete
-Source: "..\native\target\x86_64-pc-windows-msvc\release\wheat_tip.dll"; DestDir: "{app}"; DestName: "Wheat64-{#Ver}.dll"; Flags: ignoreversion regserver 64bit uninsrestartdelete
+Source: "..\native\target\i686-pc-windows-msvc\release\juling_tip.dll"; DestDir: "{app}"; DestName: "JuLing32-{#Ver}.dll"; Flags: ignoreversion uninsrestartdelete
+Source: "..\native\target\x86_64-pc-windows-msvc\release\juling_tip.dll"; DestDir: "{app}"; DestName: "JuLing64-{#Ver}.dll"; Flags: ignoreversion regserver 64bit uninsrestartdelete
 
 [Registry]
-Root: HKLM64; Subkey: "{#ComPath}"; ValueType: string; ValueData: "Wheat IME"; Flags: uninsdeletekey
-Root: HKLM64; Subkey: "{#ComPath}\InprocServer32"; ValueType: string; ValueData: "{app}\Wheat64-{#Ver}.dll"
+Root: HKLM64; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "JuLingIME"; ValueData: """{app}\JuLingUpdate-{#Ver}.exe"""; Flags: uninsdeletevalue
+Root: HKLM64; Subkey: "{#ComPath}"; ValueType: string; ValueData: "JuLing IME"; Flags: uninsdeletekey
+Root: HKLM64; Subkey: "{#ComPath}\InprocServer32"; ValueType: string; ValueData: "{app}\JuLing64-{#Ver}.dll"
 Root: HKLM64; Subkey: "{#ComPath}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
-Root: HKLM32; Subkey: "{#ComPath}"; ValueType: string; ValueData: "Wheat IME"; Flags: uninsdeletekey
-Root: HKLM32; Subkey: "{#ComPath}\InprocServer32"; ValueType: string; ValueData: "{app}\Wheat32-{#Ver}.dll"
+Root: HKLM32; Subkey: "{#ComPath}"; ValueType: string; ValueData: "JuLing IME"; Flags: uninsdeletekey
+Root: HKLM32; Subkey: "{#ComPath}\InprocServer32"; ValueType: string; ValueData: "{app}\JuLing32-{#Ver}.dll"
 Root: HKLM32; Subkey: "{#ComPath}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
 
 [Messages]
@@ -57,8 +60,8 @@ ButtonCancel=取消
 ButtonYes=是(&Y)
 ButtonNo=否(&N)
 WizardReady=準備安裝
-ReadyLabel1=將安裝 [name]，包括 64 位元及 32 位元程式使用的輸入法。%n%n請先確認 Windows 已加入「中文（繁體，台灣）」。%n升級時建議先關閉正在使用小麥注音的程式。
-ReadyLabel2b=按「安裝」繼續。現有個人話術和簡繁偏好會保留。
+ReadyLabel1=將安裝 [name]，包括 64 位元及 32 位元程式使用的輸入法。%n%n請先確認 Windows 已加入「中文（繁體，台灣）」。%n升級時建議先關閉正在使用輸入法的程式。
+ReadyLabel2b=登入 Windows 時會自動檢查並下載新版，確認後才安裝。個人話術和簡繁偏好會保留。
 WizardPreparing=正在準備安裝
 WizardInstalling=安裝中
 InstallingLabel=正在安裝 [name]，請稍候。
@@ -68,7 +71,7 @@ StatusCreateRegistryEntries=正在寫入輸入法設定…
 StatusRegisterFiles=正在註冊輸入法…
 StatusSavingUninstall=正在儲存解除安裝資訊…
 FinishedHeadingLabel=[name] 已安裝
-FinishedLabelNoIcons=按 Win + 空白鍵選擇「小麥注音・話術」。%n若清單中沒有顯示，請在繁體中文的語言選項新增鍵盤，或登出再登入。%n%nCtrl + Shift + G　切換繁體與簡體%n連按兩次分號　叫出話術庫%nCtrl + Shift + 分號　編輯話術
+FinishedLabelNoIcons=按 Win + 空白鍵選擇「句翎注音」。%n若清單中沒有顯示，請在繁體中文的語言選項新增鍵盤，或登出再登入。%n%nCtrl + Shift + G　切換繁體與簡體%n連按兩次分號　叫出話術庫%nCtrl + Shift + 分號　編輯話術
 ConfirmUninstall=確定解除安裝 %1？個人話術和簡繁偏好會保留。
 UninstallAppFullTitle=解除安裝 %1
 WizardUninstalling=正在解除安裝

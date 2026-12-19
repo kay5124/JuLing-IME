@@ -34,13 +34,13 @@ unsafe fn configure(install: bool) -> Result<()> {
     let categories: ITfCategoryMgr =
         CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
     if install {
-        let name: Vec<u16> = "小麥注音・話術".encode_utf16().collect();
+        let name: Vec<u16> = DISPLAY_NAME.encode_utf16().collect();
         profiles.RegisterProfile(
             &CLASS,
             LANG,
             &PROFILE,
             &name,
-            &icon_path("Wheat.ico")?,
+            &icon_path("JuLing.ico")?,
             0,
             HKL::default(),
             0,

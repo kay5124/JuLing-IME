@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$archive = [IO.Compression.ZipFile]::OpenRead((Join-Path $PSScriptRoot '..\Wheat-Windows.zip'))
+$archive = [IO.Compression.ZipFile]::OpenRead((Join-Path $PSScriptRoot '..\JuLing-Windows.zip'))
 try {
-    foreach ($name in 'Wheat/index.js', 'Wheat/readings.json', 'Wheat/ime.json', 'Wheat/icon.ico', 'Wheat/icons/simC.ico', 'Wheat/icons/traC.ico', 'README.txt') {
+    foreach ($name in 'JuLing/index.js', 'JuLing/readings.json', 'JuLing/ime.json', 'JuLing/icon.ico', 'JuLing/icons/simC.ico', 'JuLing/icons/traC.ico', 'README.txt') {
         $entry = $archive.GetEntry($name)
         if (!$entry -or !$entry.Length) { throw "Missing ZIP entry $name" }
         $stream = $entry.Open()

@@ -4,7 +4,7 @@ const { execFileSync } = require("node:child_process");
 const ts = require("../vendor/McBopomofoWeb/node_modules/typescript");
 
 const root = path.join(__dirname, "..");
-const cache = path.join(root, "node_modules", ".wheat");
+const cache = path.join(root, "node_modules", ".juling");
 fs.mkdirSync(cache, {recursive: true});
 const exe = path.join(cache, process.platform === "win32" ? "readings.exe" : "readings");
 const localRust = path.join(root, "node_modules/rustup-home/toolchains/stable-x86_64-pc-windows-msvc/bin/rustc.exe");
@@ -27,7 +27,7 @@ if (process.argv.includes("--test")) {
   });
   const index = Object.fromEntries(result.trimEnd().split("\n").map(row => row.split("\t")));
   if (index["稍"] !== "ㄕㄠ" || index["候"] !== "ㄏㄡ") throw new Error("話術注音索引不正確");
-  const output = path.join(root, "dist/Wheat");
+  const output = path.join(root, "dist/JuLing");
   fs.mkdirSync(output, {recursive: true});
   fs.writeFileSync(path.join(output, "readings.json"), JSON.stringify(index));
   console.log("話術注音索引", Object.keys(index).length, "筆");

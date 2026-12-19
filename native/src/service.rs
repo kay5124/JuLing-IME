@@ -4,12 +4,12 @@ use crate::{
     menu::Menu,
     popup::Popup,
 };
+use juling_engine::Engine;
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     rc::Rc,
 };
-use wheat_engine::Engine;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 
 pub struct State {
@@ -61,6 +61,20 @@ impl State {
         self.update_icon();
         if !view.is_empty() {
             self.popup.show(&view, None)
+        }
+    }
+
+    pub fn toggle_auto_select(&self) {
+        let Ok(mut engine) = self.engine.try_borrow_mut() else {
+            return;
+        };
+        engine.toggle_auto_select();
+        let view = engine.view();
+        drop(engine);
+        if view.is_empty() {
+            self.popup.hide();
+        } else {
+            self.popup.show(&view, None);
         }
     }
 

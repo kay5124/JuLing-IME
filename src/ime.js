@@ -59,7 +59,7 @@ class Session {
     const items = [{id: "switch-lang", icon: image, commandId: commands.language, tooltip: "中英文切換"}];
     if (this.windows8) items.push({...items[0], id: "windows-mode-icon"});
     if (!add) return {changeButton: items};
-    items.push({id: "settings", type: "menu", icon: icon("config"), tooltip: "小麥注音設定"});
+    items.push({id: "settings", type: "menu", icon: icon("config"), tooltip: "句翎注音設定"});
     return {addButton: items};
   }
 
@@ -177,12 +177,12 @@ module.exports = {
       if (sync) session.setMode(preferredMode);
       return {...base, ...(sync ? session.buttons() : {}), ...session.handle(req)};
     } catch (err) {
-      const warning = message(err.code ? "無法讀寫小麥設定或話術庫" : err.message);
+      const warning = message(err.code ? "無法讀寫句翎設定或話術庫" : err.message);
       if (req.method === "filterKeyDown") {
         state.session.pending = {vk: req.keyCode, reply: {...empty(), ...warning}};
         return {...base, return: true};
       }
-      console.error("小麥輸入法無法處理事件", req.method, err.code || err.name);
+      console.error("句翎輸入法無法處理事件", req.method, err.code || err.name);
       return {...base, success: false};
     }
   }
