@@ -7,6 +7,9 @@ use crate::{
     Preedit,
 };
 
+const LITERAL: [u8; 2] = [0, 0];
+const ASCII: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+
 #[derive(Clone)]
 pub struct Word {
     span: Range<usize>,
@@ -37,7 +40,79 @@ impl Composition {
     }
 
     pub fn can_choose(&self) -> bool {
-        self.has_completed() && self.pending.is_empty()
+        self.has_completed() && self.pending.is_empty() && self.syllables[self.target()] != LITERAL
+    }
+
+    fn target(&self) -> usize {
+        self.cursor.saturating_sub(1)
+    }
+
+    pub fn insert_ascii(&mut self, key: u8) {
+        let offset = usize::from(key - b' ');
+        self.insert_word(&[LITERAL], &ASCII[offset..offset + 1]);
+    }
+
+    pub fn finish_before_ascii(&mut self) {
+        if self.pending.is_empty() || self.finish_syllable(0) {
+            return;
+        }
+        let reading = self.pending.reading();
+        self.pending.clear();
+        for symbol in reading.chars() {
+            self.insert_word(&[LITERAL], crate::bopomofo::symbol_text(symbol));
+        }
+    }
+
+    fn insert_word(&mut self, keys: &[[u8; 2]], text: &'static str) {
+        let start = self.cursor;
+        let end = start + keys.len();
+        if let Some(index) = self
+            .fixed
+            .iter()
+            .position(|word| word.span.start < start && start < word.span.end)
+        {
+            let word = self.fixed.remove(index);
+            self.fixed.splice(
+                index..index,
+                word.span.clone().filter_map(|index| word.character(index)),
+            );
+        }
+        for word in &mut self.fixed {
+            if word.span.start >= start {
+                word.span.start += keys.len();
+                word.span.end += keys.len();
+            }
+        }
+        self.syllables.splice(start..start, keys.iter().copied());
+        let position = self.fixed.partition_point(|word| word.span.start < start);
+        self.fixed.insert(
+            position,
+            Word {
+                span: start..end,
+                text,
+            },
+        );
+        self.cursor = end;
+    }
+
+    pub fn prediction_context(&self) -> Option<(String, String)> {
+        if self.cursor != self.syllables.len() || self.pending.is_empty() {
+            return None;
+        }
+        let mut prefix = String::new();
+        for word in self.best_path().into_iter().rev() {
+            if self.syllables[word.span.start] == LITERAL {
+                break;
+            }
+            prefix.insert_str(0, word.text);
+        }
+        Some((prefix, self.pending.reading()))
+    }
+
+    pub fn adopt_prediction(&mut self, text: &'static str, keys: &[[u8; 2]]) {
+        self.fixed = self.best_path();
+        self.pending.clear();
+        self.insert_word(keys, text);
     }
 
     pub fn insert_component(&mut self, group: usize, value: u16) {
@@ -126,15 +201,19 @@ impl Composition {
     }
 
     pub fn candidates(&self) -> Candidates {
-        let end = self.cursor.max(1);
-        let begin = end.saturating_sub(MAX_SPAN);
+        let end = self.target() + 1;
+        let begin = self.syllables[..end]
+            .iter()
+            .rposition(|key| *key == LITERAL)
+            .map_or(0, |index| index + 1)
+            .max(end.saturating_sub(MAX_SPAN));
         let mut key = [0; MAX_SPAN * 2];
         let mut choices = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for (index, syllable) in self.syllables[begin..end].iter().enumerate() {
             key[index * 2..index * 2 + 2].copy_from_slice(syllable);
         }
-        for start in begin..end {
+        for start in (begin..end).rev() {
             for (text, _) in dictionary::words(&key[(start - begin) * 2..(end - begin) * 2]) {
                 if seen.insert(text) {
                     choices.push(Word {
@@ -147,7 +226,8 @@ impl Composition {
         let current = self
             .best_path()
             .into_iter()
-            .find(|word| word.span.end == end);
+            .find(|word| word.span.contains(&(end - 1)))
+            .and_then(|word| word.character(end - 1));
         if let Some(current) = current {
             if let Some(index) = choices.iter().position(|word| word.text == current.text) {
                 choices.remove(index);
@@ -167,6 +247,17 @@ impl Composition {
         let Some(chosen) = choices.words.get(index) else {
             return false;
         };
+        if chosen.span.len() == 1 {
+            let mut fixed = Vec::new();
+            for word in self.best_path() {
+                if !word.span.contains(&chosen.span.start) {
+                    fixed.push(word);
+                } else {
+                    fixed.extend(word.span.clone().filter_map(|index| word.character(index)));
+                }
+            }
+            self.fixed = fixed;
+        }
         self.fixed.retain(|word| {
             word.span.end <= chosen.span.start || word.span.start >= chosen.span.end
         });
@@ -272,6 +363,21 @@ impl Composition {
             self.pending.is_empty()
                 || self.cursor <= word.span.start
                 || self.cursor >= word.span.end
+        })
+    }
+}
+
+impl Word {
+    fn character(&self, index: usize) -> Option<Self> {
+        if self.text.chars().count() != self.span.len() {
+            return None;
+        }
+        let mut chars = self.text.char_indices().skip(index - self.span.start);
+        let (start, _) = chars.next()?;
+        let end = chars.next().map_or(self.text.len(), |(start, _)| start);
+        Some(Self {
+            span: index..index + 1,
+            text: &self.text[start..end],
         })
     }
 }

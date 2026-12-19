@@ -28,14 +28,15 @@ pub fn save_full_width(dir: &Path, full: bool) -> io::Result<()> {
 }
 
 pub fn read_auto_select(dir: &Path) -> io::Result<bool> {
-    match fs::read_to_string(dir.join("autoselect.txt")) {
+    read_switch(dir, "autoselect.txt")
+}
+
+pub(crate) fn read_switch(dir: &Path, name: &str) -> io::Result<bool> {
+    match fs::read_to_string(dir.join(name)) {
         Ok(value) => match value.trim() {
             "on" => Ok(true),
             "off" => Ok(false),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "自動選字設定無效",
-            )),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "開關設定無效")),
         },
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
         Err(error) => Err(error),
@@ -43,12 +44,11 @@ pub fn read_auto_select(dir: &Path) -> io::Result<bool> {
 }
 
 pub fn save_auto_select(dir: &Path, value: bool) -> io::Result<()> {
-    write_new(
-        dir,
-        "autoselect.txt",
-        if value { "on" } else { "off" },
-        true,
-    )
+    save_switch(dir, "autoselect.txt", value)
+}
+
+pub(crate) fn save_switch(dir: &Path, name: &str, value: bool) -> io::Result<()> {
+    write_new(dir, name, if value { "on" } else { "off" }, true)
 }
 
 pub fn read_mode(dir: &Path) -> io::Result<bool> {
