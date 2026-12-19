@@ -263,10 +263,8 @@ impl Runtime {
                 }
             }
             self.request(SHOW, if inline { INLINE } else { 0 }, point)?;
-        } else if inline {
-            popup.show_input(&self.local.inline_popup(), at, self.width_label());
         } else {
-            popup.show_input(&self.local.view(), at, self.width_label());
+            popup.show_input(&self.local.popup_text(inline), at, self.width_label());
         }
         Ok(())
     }

@@ -293,10 +293,18 @@ impl Engine {
     }
 
     pub fn inline_popup(&self) -> String {
+        self.popup_text(true)
+    }
+
+    pub fn popup_text(&self, inline: bool) -> String {
         if self.composition.is_empty() {
             return self.view();
         }
-        let mut popup = String::new();
+        let mut popup = if inline {
+            String::new()
+        } else {
+            self.composition.display()
+        };
         if let Some(choices) = &self.candidates {
             candidates::append_page(&mut popup, &choices.words, choices.cursor, |word| word.text);
         } else if let Some(cursor) = self.prediction_cursor {

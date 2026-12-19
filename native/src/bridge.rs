@@ -164,11 +164,11 @@ fn serve_session(pipe: Channel, parent: Handle, build: [u32; 3]) -> Result<()> {
                     x: request.x,
                     y: request.y,
                 };
-                if request.key == INLINE {
-                    popup.show_input(&engine.inline_popup(), Some(at), engine.width_label());
-                } else {
-                    popup.show_input(&view, Some(at), engine.width_label());
-                }
+                popup.show_input(
+                    &engine.popup_text(request.key == INLINE),
+                    Some(at),
+                    engine.width_label(),
+                );
             }
             CLEAR => engine.clear(),
             REFRESH => engine.refresh_mode(),

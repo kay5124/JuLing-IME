@@ -501,6 +501,10 @@ fn completed_readings_offer_replacements_and_continuations_without_committing() 
     let items = suggestions(&engine);
     assert!(items.iter().any(|item| item == "妳好"));
     assert!(items.iter().any(|item| item == "你好嗎"));
+    assert_eq!(
+        engine.popup_text(false),
+        format!("你好\n{}", engine.inline_popup())
+    );
     assert!(!items.iter().any(|item| item == "你好"));
     key(&mut engine, UP);
     assert!(engine.inline_popup().starts_with("▶ 1. "));
