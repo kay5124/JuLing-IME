@@ -1,4 +1,4 @@
-//! 全程使用隱藏視窗與記憶體內的話術，不碰剪貼簿、鍵盤、滑鼠與使用者檔案。
+//! 使用隱藏視窗與隔離的測試資料，不碰剪貼簿、鍵盤、滑鼠與使用者檔案。
 
 use super::*;
 use std::sync::{Mutex, MutexGuard};
@@ -448,6 +448,89 @@ fn an_unreadable_file_is_never_written() {
     b.disk.fail.set(false);
     b.click(ASK_A);
     assert_eq!((b.rows(), b.text(TITLE).as_str()), (5, "請稍候"));
+}
+
+#[test]
+fn real_library_round_trip_from_controls_to_ime() {
+    let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!(
+        "juling-ui-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let root = dir.clone();
+    let input = dir.join("incoming.txt");
+    std::fs::write(&input, "hi|重複|不要覆蓋\nshipping|寄送|已寄出\\n明天到").unwrap();
+    let source = input.clone();
+    let app = Rc::new(App::new(
+        Box::new(move || {
+            Ok(Box::new(Disk {
+                library: Library::open_at(root.clone())?,
+                import: None,
+            }))
+        }),
+        Box::new(move |_| Some(source.clone())),
+    ));
+    app.create(POINT::default()).unwrap();
+    let b = Bench {
+        app,
+        disk: Rc::default(),
+        _guard: guard,
+    };
+    assert!(!unsafe { IsWindowVisible(b.hwnd.get()) }.as_bool());
+    let read = || Library::open_at(dir.clone()).unwrap();
+    let old = read().entries().to_vec();
+    b.click(ADD);
+    let code = b.text(CODE);
+    assert!(!code.is_empty());
+    b.enter(TITLE, "進度");
+    b.enter(BODY, "收到\r\n正在確認");
+    b.click(SAVE);
+    assert_eq!(
+        read().entries().last(),
+        Some(&entry(&code, "進度", "收到\n正在確認"))
+    );
+    b.click(IMPORT);
+    assert!(matches!(
+        *b.bar.borrow(),
+        Bar::Import {
+            added: 1,
+            skipped: 1
+        }
+    ));
+    b.click(ASK_B);
+    assert_eq!(read().entries().len(), old.len() + 1);
+    b.click(IMPORT);
+    b.click(ASK_A);
+    assert_eq!(b.rows(), old.len() as isize + 2);
+    assert_eq!(&read().entries()[..old.len()], old.as_slice());
+    b.enter(SEARCH, "寄送");
+    assert_eq!(b.rows(), 1);
+    b.choose(0);
+    assert_eq!(b.values().text, "已寄出\n明天到");
+    let mut engine = juling_engine::Engine::new(dir.clone());
+    for key in [186, 186]
+        .into_iter()
+        .chain(b"SHIPPING".iter().copied().map(u16::from))
+    {
+        assert!(engine.press(key, false, false).is_none());
+    }
+    assert_eq!(
+        engine.press(13, false, false).as_deref(),
+        Some("已寄出\n明天到")
+    );
+    b.click(DELETE);
+    b.click(ASK_A);
+    assert_eq!(read().entries().len(), old.len() + 1);
+    drop(b);
+    for file in ["phrases.txt", ".phrases.lock", "incoming.txt"] {
+        std::fs::remove_file(dir.join(file)).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
 }
 
 #[test]

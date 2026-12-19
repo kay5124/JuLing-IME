@@ -6,10 +6,10 @@
 ## 需求與驗收
 ### v0.4.0 圖形話術庫
 - [x] 匯入由使用者自行選檔，預覽新增與重複筆數，確認才一次寫入。重複代碼或相同內容保留原有，讀檔錯誤與取消不改動。個人範本永不納入公開專案。
-- [ ] 選單、Ctrl + Shift + 分號、開始功能表共用獨立 Windows 編輯器，原本的話術檔與載入時機不變。
-- [ ] 新增、搜尋、複製、編輯、確認刪除。標題與內容必填，預填不重複的可改代碼。儲存保護原檔，空清單可再新增。
-- [ ] native/editor 負責管理畫面，native/engine 共用讀寫邏輯，native/src 負責從輸入法開啟。桌面驗證只使用離屏或隱藏視窗與隔離資料。
-- [ ] 發布 v0.4.0 EXE 和簽章，以 v0.3.0 更新程式驗證下載。保留舊設定，沒有新增持久設定。
+- [x] 選單、Ctrl + Shift + 分號、開始功能表共用獨立 Windows 編輯器，原本的話術檔與載入時機不變。
+- [x] 新增、搜尋、複製、編輯、確認刪除。標題與內容必填，預填不重複的可改代碼。儲存保護原檔，空清單可再新增。
+- [x] native/editor 負責管理畫面，native/engine 共用讀寫邏輯，native/src 負責從輸入法開啟。桌面驗證只使用離屏或隱藏視窗與隔離資料。
+- [x] 發布 v0.4.0 EXE 和簽章，以 v0.3.0 更新程式驗證下載。保留舊設定，沒有新增持久設定。
 
 編輯器契約：native/editor/src/main.rs 宣告 mod library，使用 library::{Library, Entry}。Entry 可 Clone、Debug、PartialEq、Eq、Default，公開 code、title、text 三個 String。Library::open() -> Result<Self,String>，entries(&self) -> &[Entry]，suggest_code(&self) -> String，save(&mut self, index: Option<usize>, entry: Entry) -> Result<usize,String>，delete(&mut self, index: usize) -> Result<(),String>。索引以未篩選清單為準。編輯器與 UI 用 Rust 2021、windows 0.62.2。
 

@@ -13,7 +13,7 @@ function Invoke-JuLingCargo {
     if ($LASTEXITCODE -ne 0) { throw "cargo $args returned $LASTEXITCODE" }
 }
 Invoke-JuLingCargo test --locked --manifest-path native/Cargo.toml --workspace
-Invoke-JuLingCargo build --locked --manifest-path native/Cargo.toml --target x86_64-pc-windows-msvc --release -p juling-update
+Invoke-JuLingCargo build --locked --manifest-path native/Cargo.toml --target x86_64-pc-windows-msvc --release -p juling-update -p juling-editor
 foreach ($target in 'x86_64-pc-windows-msvc', 'i686-pc-windows-msvc') {
     Invoke-JuLingCargo build --locked --manifest-path native/Cargo.toml --target $target --release --lib --example probe
     $env:JULING_TEST_DIR = Join-Path ([IO.Path]::GetTempPath()) ("juling-probe-" + [guid]::NewGuid().ToString("N"))

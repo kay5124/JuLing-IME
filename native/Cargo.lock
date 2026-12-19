@@ -131,8 +131,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "juling-editor"
+version = "0.4.0"
+dependencies = [
+ "juling_engine",
+ "windows",
+]
+
+[[package]]
 name = "juling-update"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aws-lc-rs",
  "serde_json",
@@ -142,11 +150,11 @@ dependencies = [
 
 [[package]]
 name = "juling_engine"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "juling_tip"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "juling_engine",
  "windows",

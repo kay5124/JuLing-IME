@@ -1,0 +1,14 @@
+[package]
+name = "juling-editor"
+version = "0.4.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+juling_engine = { path = "../engine" }
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security",
+    "Win32_System_LibraryLoader", "Win32_System_Shutdown", "Win32_System_Threading",
+    "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+] }

@@ -8,7 +8,7 @@ mod paint;
 #[cfg(test)]
 mod tests;
 
-use crate::library::{Entry, Library};
+use crate::library::{Entry, ImportPlan, Library};
 use layout::Layout;
 use paint::{dp, inset, measure, rgb, Canvas, Palette, Theme};
 use std::{
@@ -82,11 +82,9 @@ trait Store {
     fn apply_import(&mut self) -> Outcome<()>;
 }
 
-type Import = Box<dyn FnOnce(&mut Library) -> Outcome<()>>;
-
 struct Disk {
     library: Library,
-    import: Option<Import>,
+    import: Option<ImportPlan>,
 }
 
 impl Store for Disk {
@@ -106,12 +104,12 @@ impl Store for Disk {
         self.import = None;
         let plan = self.library.preview_import(path)?;
         let counts = (plan.added, plan.skipped);
-        self.import = Some(Box::new(move |library| library.apply_import(plan)));
+        self.import = Some(plan);
         Ok(counts)
     }
     fn apply_import(&mut self) -> Outcome<()> {
         match self.import.take() {
-            Some(import) => import(&mut self.library),
+            Some(plan) => self.library.apply_import(plan),
             None => Err("請重新選擇檔案".into()),
         }
     }

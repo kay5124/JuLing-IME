@@ -1,4 +1,4 @@
-﻿#define Ver "0.3.0"
+﻿#define Ver "0.4.0"
 #define ClassId "{{8BF77CCA-4F46-4B48-A3AF-28A42A7DF711}"
 #define ComPath "Software\Classes\CLSID\" + ClassId
 [Setup]
@@ -30,6 +30,7 @@ ChangesAssociations=yes
 SetupLogging=no
 
 [Files]
+Source: "..\native\target\x86_64-pc-windows-msvc\release\juling-editor.exe"; DestDir: "{app}"; DestName: "JuLingEditor-{#Ver}.exe"; Flags: ignoreversion uninsrestartdelete
 Source: "..\native\target\x86_64-pc-windows-msvc\release\juling-update.exe"; DestDir: "{app}"; DestName: "JuLingUpdate-{#Ver}.exe"; Flags: ignoreversion uninsrestartdelete
 Source: "..\vendor\McBopomofoWeb\output\pime\icons\traC.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\vendor\McBopomofoWeb\output\pime\icons\simC.ico"; DestDir: "{app}"; Flags: ignoreversion
@@ -39,6 +40,9 @@ Source: "..\vendor\McBopomofoWeb\LICENSE.txt"; DestDir: "{app}"; DestName: "McBo
 Source: "..\README.md"; DestDir: "{app}"; DestName: "README.txt"; Flags: ignoreversion
 Source: "..\native\target\i686-pc-windows-msvc\release\juling_tip.dll"; DestDir: "{app}"; DestName: "JuLing32-{#Ver}.dll"; Flags: ignoreversion uninsrestartdelete
 Source: "..\native\target\x86_64-pc-windows-msvc\release\juling_tip.dll"; DestDir: "{app}"; DestName: "JuLing64-{#Ver}.dll"; Flags: ignoreversion regserver 64bit uninsrestartdelete
+
+[Icons]
+Name: "{commonprograms}\句翎話術庫"; Filename: "{app}\JuLingEditor-{#Ver}.exe"; IconFilename: "{app}\JuLing.ico"; WorkingDir: "{app}"
 
 [Registry]
 Root: HKLM64; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "JuLingIME"; ValueData: """{app}\JuLingUpdate-{#Ver}.exe"""; Flags: uninsdeletevalue
@@ -71,7 +75,8 @@ StatusCreateRegistryEntries=正在寫入輸入法設定…
 StatusRegisterFiles=正在註冊輸入法…
 StatusSavingUninstall=正在儲存解除安裝資訊…
 FinishedHeadingLabel=[name] 已安裝
-FinishedLabelNoIcons=按 Win + 空白鍵選擇「句翎注音」。%n若清單中沒有顯示，請在繁體中文的語言選項新增鍵盤，或登出再登入。%n%nCtrl + Shift + G　切換繁體與簡體%n連按兩次分號　叫出話術庫%nCtrl + Shift + 分號　編輯話術
+FinishedLabel=按 Win + 空白鍵選擇「句翎注音」。%n若清單中沒有顯示，請在繁體中文的語言選項新增鍵盤，或登出再登入。%n%n在開始功能表搜尋「句翎話術庫」，可新增或匯入回覆。%n連按兩次分號選回覆，按 Ctrl + Shift + G 切換繁簡。
+FinishedLabelNoIcons=按 Win + 空白鍵選擇「句翎注音」。%n%n按 Ctrl + Shift + 分號編輯話術，連按兩次分號選回覆。%n按 Ctrl + Shift + G 切換繁簡。
 ConfirmUninstall=確定解除安裝 %1？個人話術和簡繁偏好會保留。
 UninstallAppFullTitle=解除安裝 %1
 WizardUninstalling=正在解除安裝
