@@ -231,8 +231,13 @@ fn upgrade_without_restarting_host() {
     }
     assert_eq!(rt.preedit().unwrap().text, "妳好");
     rt.clear();
-    juling_engine::clear_memory(&dir).unwrap();
-    rt.refresh_mode();
+    rt.change_memory(|dir| juling_engine::save_memory(dir, false))
+        .unwrap();
+    assert!(!rt.memory_enabled());
+    rt.change_memory(juling_engine::clear_memory).unwrap();
+    rt.change_memory(|dir| juling_engine::save_memory(dir, true))
+        .unwrap();
+    assert!(rt.memory_enabled());
     for vk in [83, 85, 51, 67, 76, 51] {
         assert_eq!(press(&mut rt, vk), None);
     }

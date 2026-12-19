@@ -209,6 +209,13 @@ impl Engine {
                     self.phrases = None;
                     return Some(text);
                 }
+                let current = memory::Memory::read(&self.dir).unwrap_or_default();
+                if current.generation != self.composition.memory.generation
+                    || current.enabled != self.memory_enabled()
+                {
+                    self.composition
+                        .reload_memory(memory::Memory::load(&self.dir));
+                }
                 if let Some(cursor) = self.prediction_cursor {
                     let index = number.unwrap_or(cursor);
                     if let Some(&item) = self.available_predictions().get(index) {

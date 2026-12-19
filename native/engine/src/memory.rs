@@ -114,9 +114,7 @@ impl Memory {
         let mut state = Self::read(dir).unwrap_or_default();
         if state.enabled {
             for (key, word) in &state.entries {
-                if let Some((text, _)) =
-                    crate::dictionary::words(key.as_bytes()).find(|(text, _)| text == word)
-                {
+                if let Some(text) = crate::dictionary::remembered(key.as_bytes(), word) {
                     state.index.insert(key.as_bytes().to_vec(), text);
                 }
             }
@@ -126,6 +124,10 @@ impl Memory {
 
     pub fn get(&self, key: &[u8]) -> Option<&'static str> {
         self.index.get(key).copied()
+    }
+
+    pub fn has_choices(&self) -> bool {
+        !self.index.is_empty()
     }
 
     fn remember(&mut self, key: &str, word: &str) {
@@ -151,7 +153,7 @@ impl Memory {
                 || word.chars().count() * 2 != key.len()
                 || word.chars().any(|c| c.is_ascii() || c.is_whitespace())
                 || !key.iter().all(u8::is_ascii_graphic)
-                || !crate::dictionary::words(&key).any(|(text, _)| text == word)
+                || crate::dictionary::remembered(&key, word).is_none()
             {
                 continue;
             }
@@ -220,7 +222,15 @@ impl Memory {
             .read(true)
             .write(true)
             .open(dir.join(".selection-memory.lock"))?;
-        lock.try_lock().map_err(io::Error::from)?;
+        for attempt in 0..=5 {
+            match lock.try_lock().map_err(io::Error::from) {
+                Ok(()) => break,
+                Err(e) if e.kind() == ErrorKind::WouldBlock && attempt < 5 => {
+                    std::thread::sleep(std::time::Duration::from_millis(2))
+                }
+                Err(e) => return Err(e),
+            }
+        }
         let mut state = match Self::read(dir) {
             Err(e) if clearing && e.kind() == ErrorKind::InvalidData => Self {
                 generation: 1,

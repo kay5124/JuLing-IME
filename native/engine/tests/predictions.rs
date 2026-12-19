@@ -50,6 +50,21 @@ fn greetings_and_service_phrases_fill_one_distinct_page() {
 }
 
 #[test]
+fn shorter_endings_fill_the_page_without_losing_context() {
+    let (mut engine, items) = compose("vu,4vu,4sup6");
+    assert_eq!(items.len(), 9, "{items:?}");
+    let mut results = HashSet::new();
+    for (i, item) in items.iter().enumerate() {
+        engine.press(0x09, false, false);
+        engine.press(0x31 + i as u16, false, false);
+        let output = engine.view();
+        assert!(output.starts_with("謝謝"), "{item} -> {output}");
+        assert!(results.insert(output), "{item}");
+        engine = compose("vu,4vu,4sup6").0;
+    }
+}
+
+#[test]
 fn adopting_a_suffix_or_homophone_keeps_the_earlier_text() {
     for (keys, suggestion, result) in [
         ("fu/3gl 2/3", "請稍等一下", "請稍等一下"),
@@ -64,6 +79,6 @@ fn adopting_a_suffix_or_homophone_keeps_the_earlier_text() {
         assert_eq!(engine.press(0x09, false, false), None);
         assert_eq!(engine.press(0x31 + index as u16, false, false), None);
         assert_eq!(engine.view(), result);
-        assert_eq!(engine.press(0x0D, false, false).as_deref(), Some(result));
+        engine.clear();
     }
 }

@@ -184,6 +184,51 @@ fn memory_learns_only_final_handpicked_dictionary_words() {
 }
 
 #[test]
+fn memory_prefers_a_chosen_word_over_the_original_split() {
+    let dir = DataDir::new();
+    let mut a = dir.engine();
+    type_keys(&mut a, "18 1j4");
+    key(&mut a, DOWN);
+    select_popup_text(&mut a, "八部");
+    assert_eq!(key(&mut a, ENTER).as_deref(), Some("八部"));
+    let mut b = dir.engine();
+    type_keys(&mut b, "18 1j4");
+    assert_eq!(b.view(), "八部");
+    b.toggle_auto_select();
+    assert_ne!(b.view(), "八部");
+    key(&mut b, DOWN);
+    assert!(b.inline_popup().starts_with("▶ 1. 八部"));
+}
+
+#[test]
+fn memory_does_not_learn_a_word_interrupted_by_invalid_input() {
+    let dir = DataDir::new();
+    let mut a = dir.engine();
+    type_keys(&mut a, "su3cl3");
+    key(&mut a, TAB);
+    select_popup_text(&mut a, "妳好");
+    key(&mut a, LEFT);
+    type_keys(&mut a, "su");
+    let committed = key(&mut a, ENTER).unwrap();
+    assert_ne!(committed, "妳好");
+    assert!(!dir.0.join("selection-memory.txt").exists());
+}
+
+#[test]
+fn memory_accepts_fresh_selections_after_clear_and_ranked_service_phrases() {
+    let dir = DataDir::new();
+    let mut a = dir.engine();
+    juling_engine::clear_memory(&dir.0).unwrap();
+    type_keys(&mut a, "su3cl3");
+    key(&mut a, TAB);
+    select_popup_text(&mut a, "你好請問");
+    assert_eq!(key(&mut a, ENTER).as_deref(), Some("你好請問"));
+    let mut b = dir.engine();
+    type_keys(&mut b, "su3cl3");
+    assert_eq!(suggestions(&b)[0], "你好請問");
+}
+
+#[test]
 fn memory_clear_removes_only_interrupted_selection_writes() {
     let dir = DataDir::new();
     let interrupted = dir.0.join(".selection-memory.txt.123.45.tmp");

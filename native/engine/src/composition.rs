@@ -105,15 +105,17 @@ impl Composition {
         let path = self.best_path();
         if self.pending.is_empty() {
             let begin = self.fixed.last().map_or(0, |word| word.span.end);
+            let mut page = Vec::new();
+            let mut outcomes = std::collections::HashSet::new();
+            let first = path
+                .partition_point(|w| w.span.start < begin || self.cursor - w.span.start > MAX_SPAN);
+            let path = &path[first..];
             for (i, word) in path.iter().enumerate() {
                 let start = word.span.start;
-                if start < begin || self.cursor - start > MAX_SPAN {
-                    continue;
-                }
                 let text: String = path[i..].iter().map(|word| word.text).collect();
                 let keys = &self.syllables[start..];
                 let mut items = dictionary::completed(&text, keys);
-                if self.memory.enabled {
+                if !items.is_empty() && self.memory.has_choices() {
                     items.sort_by_cached_key(|item| {
                         let mut full = keys.as_flattened().to_vec();
                         full.extend_from_slice(item.append.as_flattened());
@@ -132,11 +134,27 @@ impl Composition {
                     );
                     items.truncate(candidates::PAGE_SIZE);
                 }
-                if !items.is_empty() {
+                if items.is_empty() {
+                    continue;
+                }
+                if page.is_empty() && items.len() == candidates::PAGE_SIZE {
                     return items;
                 }
+                let prefix: String = path[..i].iter().map(|w| w.text).collect();
+                let filling = !page.is_empty();
+                for item in items {
+                    if filling && keys.len() == 1 && item.append.is_empty() {
+                        continue;
+                    }
+                    if outcomes.insert(format!("{prefix}{}", item.text)) {
+                        page.push(item);
+                        if page.len() == candidates::PAGE_SIZE {
+                            return page;
+                        }
+                    }
+                }
             }
-            return Vec::new();
+            return page;
         }
         let mut prefix = String::new();
         for word in path.iter().rev() {
@@ -191,6 +209,10 @@ impl Composition {
     }
 
     pub fn learn(&mut self) -> Option<crate::memory::Update> {
+        if !self.pending.is_empty() {
+            self.selected
+                .retain(|word| word.span.start >= self.cursor || word.span.end <= self.cursor);
+        }
         self.memory.learn(
             self.selected
                 .drain(..)
@@ -413,7 +435,14 @@ impl Composition {
             for (index, syllable) in self.syllables[start..limit].iter().enumerate() {
                 key[index * 2..index * 2 + 2].copy_from_slice(syllable);
                 let end = start + index + 1;
-                if let Some((text, weight)) = dictionary::words(&key[..(index + 1) * 2]).next() {
+                let reading = &key[..(index + 1) * 2];
+                let learned = if self.auto_select && index > 0 {
+                    self.memory.get(reading).map(|text| (text, 0.0))
+                } else {
+                    None
+                };
+                if let Some((text, weight)) = learned.or_else(|| dictionary::words(reading).next())
+                {
                     let score = score + weight;
                     if path[end]
                         .as_ref()

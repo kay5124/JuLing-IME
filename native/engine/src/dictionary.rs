@@ -101,6 +101,20 @@ fn matches_readings(word: &str, keys: &[[u8; 2]]) -> bool {
     })
 }
 
+pub fn remembered(keys: &[u8], word: &str) -> Option<&'static str> {
+    if let Some((text, _)) = words(keys).find(|(text, _)| *text == word) {
+        return Some(text);
+    }
+    let (prefix, _) = word.char_indices().next_back()?;
+    let sounds = keys.as_chunks::<2>().0;
+    if prefix == 0 || sounds.len() != word.chars().count() {
+        return None;
+    }
+    let (text, _) = indexed_predictions(&format!("{}+", &word[..prefix]))
+        .find(|(text, tail)| *text == word && sounds.ends_with(tail))?;
+    matches_readings(text, sounds).then_some(text)
+}
+
 pub fn completed(text: &str, keys: &[[u8; 2]]) -> Vec<Prediction> {
     if keys.is_empty() || text.chars().count() != keys.len() {
         return Vec::new();
