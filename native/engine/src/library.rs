@@ -51,8 +51,14 @@ fn parse_lines(raw: &str, allow_repeated_codes: bool) -> Result<Document, String
             || (!allow_repeated_codes && !codes.insert(code.clone()))
             || title.is_empty()
             || text.trim().is_empty()
-            || line.contains('\0')
+            || line.contains(['\0', '\r'])
         {
+            if allow_repeated_codes {
+                return Err(format!(
+                    "匯入檔第 {} 行無法辨識。請選擇句翎的話術檔，原有話術不會變動。",
+                    index + 1
+                ));
+            }
             return Err(format!(
                 "話術庫第 {} 行格式錯誤或代碼重複。請先修正原檔，現有資料已保留。",
                 index + 1
@@ -173,6 +179,9 @@ impl Library {
         if entry.text.trim().is_empty() {
             return Err("請填寫回覆內容。".into());
         }
+        if entry.text.contains('\0') {
+            return Err("回覆內容有無法顯示的字元，請重新輸入。".into());
+        }
         if entry.title.contains(['|', '\n', '\r', '\0']) {
             return Err("標題只能有一行，直線請改用全形「｜」。".into());
         }
@@ -239,7 +248,10 @@ impl Library {
 
 fn append_line(raw: &mut String, line: &str) {
     if !raw.is_empty() && raw != "\u{feff}" && !raw.ends_with('\n') {
-        raw.push_str("\r\n");
+        if !raw.ends_with('\r') {
+            raw.push('\r');
+        }
+        raw.push('\n');
     }
     raw.push_str(line);
     raw.push_str("\r\n");

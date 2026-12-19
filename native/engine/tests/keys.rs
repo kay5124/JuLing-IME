@@ -384,6 +384,35 @@ fn import_previews_a_snapshot_and_never_replaces_existing_replies() {
 }
 
 #[test]
+fn appending_to_legacy_cr_and_invalid_imports_leave_original_messages_intact() {
+    use juling_engine::library::{Entry, Library};
+    let dir = DataDir::new();
+    let path = dir.0.join("phrases.txt");
+    fs::write(&path, "qa|問候|您好\r").unwrap();
+    let mut library = Library::open_at(dir.0.clone()).unwrap();
+    let mut entry = Entry {
+        title: "回覆".into(),
+        text: "換行\0".into(),
+        ..Entry::default()
+    };
+    assert!(library
+        .save(None, entry.clone())
+        .unwrap_err()
+        .contains("回覆內容"));
+    entry.text = "收到".into();
+    library.save(None, entry).unwrap();
+    assert_eq!(library.entries()[0].text, "您好");
+    let input = dir.0.join("invalid.txt");
+    fs::write(&input, "不是話術檔").unwrap();
+    let error = library.preview_import(&input).err().unwrap();
+    assert!(error.contains("匯入檔"));
+    assert_eq!(
+        Library::open_at(dir.0.clone()).unwrap().entries(),
+        library.entries()
+    );
+}
+
+#[test]
 fn editor_locks_and_codes_survive_multiple_pages() {
     use juling_engine::library::Library;
     let dir = DataDir::new();
