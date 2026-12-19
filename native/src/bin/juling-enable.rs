@@ -224,15 +224,20 @@ fn finish_switch(
     cleanup_now: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let saved = make_default();
-    activate()?;
+    let switched = activate();
     saved?;
-    cleanup_now()
+    cleanup_now()?;
+    switched
+}
+
+fn finish_cleanup(result: Result<()>, schedule: impl FnOnce(bool) -> Result<()>) -> Result<()> {
+    let _ = schedule(result.is_err());
+    result
 }
 
 unsafe fn configure(action: Action) -> Result<()> {
-    let list = profiles()?;
     if action == Action::Check {
-        return check_enabled(&list).map(|_| ());
+        return check_enabled(&profiles()?).map(|_| ());
     }
     let module = LoadLibraryExW(w!("input.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
     let address = GetProcAddress(module, s!("InstallLayoutOrTip")).ok_or(E_FAIL)?;
@@ -254,11 +259,12 @@ unsafe fn configure(action: Action) -> Result<()> {
     }
     let address = GetProcAddress(module, s!("SetDefaultLayoutOrTip")).ok_or(E_FAIL)?;
     let set_default: InstallTip = std::mem::transmute(address);
-    if !Keyboards::read(&list)?.current {
+    if !Keyboards::read(&profiles()?)?.current {
         install(id, 0).ok()?;
     }
-    check_enabled(&profiles()?)?;
-    let result = finish_switch(
+    let list = profiles()?;
+    check_enabled(&list)?;
+    finish_switch(
         || {
             set_default(id, 0).ok()?;
             list.SetDefaultLanguageProfile(LANG, &CLASS, &PROFILE)?;
@@ -268,10 +274,8 @@ unsafe fn configure(action: Action) -> Result<()> {
             Ok(())
         },
         || switch_session(&list),
-        || cleanup(install),
-    );
-    cleanup_on_login(result.is_err())?;
-    result
+        || finish_cleanup(cleanup(install), |retry| cleanup_on_login(retry)),
+    )
 }
 
 unsafe fn run(action: Action) -> Result<()> {
@@ -318,7 +322,21 @@ fn main() -> ExitCode {
 }
 
 #[test]
-fn default_and_activation_must_succeed_before_cleanup_and_failure_is_reported() {
+fn login_retry_only_follows_cleanup_failure_and_cannot_change_the_result() {
+    for failed in [true, false] {
+        let result = if failed { Err(E_FAIL.into()) } else { Ok(()) };
+        let mut recorded = None;
+        let outcome = finish_cleanup(result, |retry| {
+            recorded = Some(retry);
+            Err(windows::Win32::Foundation::E_ACCESSDENIED.into())
+        });
+        assert_eq!(recorded, Some(failed));
+        assert_eq!(outcome.err().map(|e| e.code()), failed.then_some(E_FAIL));
+    }
+}
+
+#[test]
+fn verified_default_allows_cleanup_even_when_session_switch_fails() {
     use std::cell::Cell;
     for (save, activate) in [(true, false), (false, true), (false, false), (true, true)] {
         let stage = Cell::new(0);
@@ -337,7 +355,7 @@ fn default_and_activation_must_succeed_before_cleanup_and_failure_is_reported() 
                 Err(E_FAIL.into())
             },
         );
-        assert_eq!(stage.get(), if save && activate { 3 } else { 2 });
+        assert_eq!(stage.get(), if save { 3 } else { 2 });
         assert!(result.is_err());
     }
 }
