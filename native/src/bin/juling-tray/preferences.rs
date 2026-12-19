@@ -25,43 +25,6 @@ pub type Shown = [(Preference, Option<bool>); ALL.len()];
 type Read = fn(&Path) -> io::Result<bool>;
 type Save = fn(&Path, bool) -> io::Result<()>;
 
-/// 引擎沒有公開這兩項的讀寫函式，只能經由 `Engine`；設定檔損壞時沿用引擎的預設值「開」。
-fn switch(
-    dir: &Path,
-    value: bool,
-    get: fn(&engine::Engine) -> bool,
-    toggle: fn(&mut engine::Engine),
-) -> io::Result<()> {
-    let mut engine = engine::Engine::new(dir.to_owned());
-    if get(&engine) != value {
-        toggle(&mut engine);
-    }
-    // 儲存失敗時引擎會保留原值。
-    if get(&engine) == value {
-        Ok(())
-    } else {
-        Err(io::Error::other("無法儲存設定"))
-    }
-}
-
-fn read_mixed_input(dir: &Path) -> io::Result<bool> {
-    Ok(engine::Engine::new(dir.to_owned()).mixed_input())
-}
-
-fn save_mixed_input(dir: &Path, value: bool) -> io::Result<()> {
-    use engine::Engine;
-    switch(dir, value, Engine::mixed_input, Engine::toggle_mixed_input)
-}
-
-fn read_prediction(dir: &Path) -> io::Result<bool> {
-    Ok(engine::Engine::new(dir.to_owned()).prediction())
-}
-
-fn save_prediction(dir: &Path, value: bool) -> io::Result<()> {
-    use engine::Engine;
-    switch(dir, value, Engine::prediction, Engine::toggle_prediction)
-}
-
 impl Preference {
     pub fn from_id(id: i32) -> Option<Self> {
         ALL.into_iter().find(|item| *item as i32 == id)
@@ -92,8 +55,8 @@ impl Preference {
             Self::Simplified => (engine::read_mode, engine::save_mode),
             Self::FullWidth => (engine::read_full_width, engine::save_full_width),
             Self::AutoSelect => (engine::read_auto_select, engine::save_auto_select),
-            Self::MixedInput => (read_mixed_input, save_mixed_input),
-            Self::Prediction => (read_prediction, save_prediction),
+            Self::MixedInput => (engine::read_mixed_input, engine::save_mixed_input),
+            Self::Prediction => (engine::read_prediction, engine::save_prediction),
         }
     }
 
@@ -166,7 +129,14 @@ pub mod tests {
         assert!(read(None).iter().all(|(_, value)| value.is_none()));
         let folder = Folder::new("broken");
         std::fs::write(folder.0.join("width.txt"), "?").unwrap();
+        std::fs::write(folder.0.join("mixed-input.txt"), "?").unwrap();
+        std::fs::write(folder.0.join("prediction.txt"), "?").unwrap();
         let shown = read(Some(&folder.0));
+        assert_eq!(shown[3], (Preference::MixedInput, None));
+        assert_eq!(shown[4], (Preference::Prediction, None));
+        assert!(Preference::MixedInput.save(&folder.0, false).is_err());
+        assert!(Preference::Prediction.save(&folder.0, false).is_err());
+        assert_eq!(read(Some(&folder.0)), shown);
         assert_eq!(shown[1], (Preference::FullWidth, None));
         assert_eq!(shown[0], (Preference::Simplified, Some(false)));
     }

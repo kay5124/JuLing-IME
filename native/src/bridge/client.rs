@@ -193,7 +193,7 @@ impl Runtime {
             )
     }
     pub fn can_switch_language(&self) -> bool {
-        self.flag(SHIFT_OK, Engine::can_switch_language)
+        self.flag(SHIFT_OK, Engine::can_switch_language) || self.wants(16, false, false)
     }
     pub fn width_label(&self) -> &'static str {
         if self.full_width() {

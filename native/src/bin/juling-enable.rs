@@ -262,6 +262,7 @@ fn main() -> ExitCode {
         if success {
             if let Some(tray) = installed::current_tool("JuLingTray") {
                 let _ = std::process::Command::new(&tray)
+                    .arg("--replace")
                     .current_dir(tray.parent().unwrap())
                     .spawn();
             }

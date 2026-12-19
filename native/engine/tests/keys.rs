@@ -437,6 +437,12 @@ fn prediction_requires_tab_and_adopts_only_the_suffix() {
     let mut engine = dir.engine();
     type_keys(&mut engine, "5j/ e");
     assert_eq!(engine.view(), "中ㄍ");
+    key(&mut engine, TAB);
+    key(&mut engine, TAB);
+    assert_preedit(&engine, "中ㄍ", 2, 2);
+    assert!(engine.inline_popup().is_empty());
+    key(&mut engine, BACKSPACE);
+    type_keys(&mut engine, "e");
     assert!(engine.inline_popup().starts_with('⇥'));
     key(&mut engine, TAB);
     assert!(engine

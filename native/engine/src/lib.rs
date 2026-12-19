@@ -22,6 +22,25 @@ use phrases::Picker;
 
 const MIXED_INPUT_FILE: &str = "mixed-input.txt";
 const PREDICTION_FILE: &str = "prediction.txt";
+
+pub fn read_mixed_input(dir: &Path) -> std::io::Result<bool> {
+    storage::read_switch(dir, MIXED_INPUT_FILE)
+}
+
+pub fn read_prediction(dir: &Path) -> std::io::Result<bool> {
+    storage::read_switch(dir, PREDICTION_FILE)
+}
+
+pub fn save_mixed_input(dir: &Path, value: bool) -> std::io::Result<()> {
+    read_mixed_input(dir)?;
+    storage::save_switch(dir, MIXED_INPUT_FILE, value)
+}
+
+pub fn save_prediction(dir: &Path, value: bool) -> std::io::Result<()> {
+    read_prediction(dir)?;
+    storage::save_switch(dir, PREDICTION_FILE, value)
+}
+
 type Prediction = (&'static str, Vec<[u8; 2]>);
 
 enum Action {
@@ -340,7 +359,7 @@ impl Engine {
     }
 
     pub fn toggle_mixed_input(&mut self) {
-        if self.save_switch(MIXED_INPUT_FILE, !self.mixed_input, "混打") {
+        if self.save_switch(save_mixed_input(&self.dir, !self.mixed_input), "混打") {
             self.mixed_input = !self.mixed_input;
             self.english_segment = false;
         }
@@ -351,15 +370,15 @@ impl Engine {
     }
 
     pub fn toggle_prediction(&mut self) {
-        if self.save_switch(PREDICTION_FILE, !self.prediction, "預測") {
+        if self.save_switch(save_prediction(&self.dir, !self.prediction), "預測") {
             self.prediction = !self.prediction;
             self.predictions.clear();
             self.prediction_dismissed = false;
         }
     }
 
-    fn save_switch(&mut self, file: &str, value: bool, label: &str) -> bool {
-        if storage::save_switch(&self.dir, file, value).is_ok() {
+    fn save_switch(&mut self, result: std::io::Result<()>, label: &str) -> bool {
+        if result.is_ok() {
             self.notice = None;
             true
         } else {
@@ -512,6 +531,9 @@ impl Engine {
             };
         }
         if !self.predictions.is_empty() {
+            if vk == TAB && !shift {
+                return Some(Action::Escape);
+            }
             if vk == ENTER {
                 return Some(Action::Choose(None));
             }

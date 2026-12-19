@@ -143,6 +143,7 @@ fn upgrade_without_restarting_host() {
     assert!(rt.active());
     let popup = Popup::default();
     assert_eq!(rt.preedit().unwrap().text, "ㄓ");
+    assert!(rt.can_switch_language());
     rt.show(&popup, Some(POINT { x: 20, y: 20 }), true).unwrap();
     assert!(desktop.has_candidate(first), "prediction hint");
     rt.show(&popup, Some(POINT { x: 20, y: 20 }), false)
