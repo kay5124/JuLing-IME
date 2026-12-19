@@ -1,6 +1,7 @@
 //! 工作列圖示、右鍵選單和隱藏視窗。
 use crate::{
     instance::Handle,
+    preferences::{self, Preference, Shown},
     tools::{Launcher, Outcome, Tool, ALL},
 };
 use std::{
@@ -35,6 +36,7 @@ struct App {
     notify: Notify,
     icon_file: PathBuf,
     launcher: Launcher,
+    settings: Option<PathBuf>,
     taskbar_created: u32,
     image: Cell<HICON>,
     menu_open: Cell<bool>,
@@ -154,17 +156,38 @@ impl App {
         if self.closing.get() || self.menu_open.replace(true) {
             return;
         }
-        let chosen = unsafe { pick(window, at) };
+        let shown = preferences::read(self.settings.as_deref());
+        let chosen = unsafe { pick(window, at, &shown) };
         self.menu_open.set(false);
+        self.choose(window, chosen.unwrap_or_default(), &shown);
+    }
+
+    fn choose(&self, window: HWND, id: i32, shown: &Shown) {
         // 選單開著時可能已被要求結束。
         if self.closing.get() {
             return;
         }
-        match chosen.ok().and_then(Tool::from_id) {
-            Some(tool) => self.open(window, tool),
-            None => {
-                (self.notify)(NIM_SETFOCUS, &data(window, NOTIFY_ICON_DATA_FLAGS(0)));
-            }
+        if let Some(tool) = Tool::from_id(id) {
+            return self.open(window, tool);
+        }
+        if let Some(item) = Preference::from_id(id) {
+            self.switch(window, item, shown);
+        }
+        (self.notify)(NIM_SETFOCUS, &data(window, NOTIFY_ICON_DATA_FLAGS(0)));
+    }
+
+    /// 依使用者看到的勾選狀態切換；選單開著時別處改過，也以這次點選為準。
+    fn switch(&self, window: HWND, item: Preference, shown: &Shown) {
+        let value = shown
+            .iter()
+            .find_map(|(other, value)| value.filter(|_| *other == item));
+        let saved = match (&self.settings, value) {
+            (Some(dir), Some(value)) => item.save(dir, !value).is_ok(),
+            _ => false,
+        };
+        if !saved {
+            let name = item.name();
+            self.balloon(window, &format!("無法儲存「{name}」，設定沒有變更。"));
         }
     }
 }
@@ -179,9 +202,24 @@ impl Drop for Menu {
     }
 }
 
-unsafe fn build_menu() -> Result<Menu> {
+unsafe fn build_menu(shown: &Shown) -> Result<Menu> {
     let menu = Menu(CreatePopupMenu()?);
     AppendMenuW(menu.0, MF_STRING | MF_GRAYED, 0, &HSTRING::from(TITLE))?;
+    AppendMenuW(menu.0, MF_SEPARATOR, 0, None)?;
+    for (item, value) in shown {
+        let (state, note) = match value {
+            Some(true) => (MF_CHECKED, ""),
+            Some(false) => (MF_UNCHECKED, ""),
+            None => (MF_GRAYED, "　目前無法使用"),
+        };
+        let text = format!("{}(&{}){note}", item.name(), item.key());
+        AppendMenuW(
+            menu.0,
+            MF_STRING | state,
+            *item as usize,
+            &HSTRING::from(text),
+        )?;
+    }
     AppendMenuW(menu.0, MF_SEPARATOR, 0, None)?;
     for tool in ALL {
         if tool == Tool::Repair {
@@ -204,8 +242,8 @@ fn point(at: WPARAM) -> (i32, i32) {
     (at.0 as u16 as i16 as i32, (at.0 >> 16) as u16 as i16 as i32)
 }
 
-unsafe fn pick(window: HWND, at: WPARAM) -> Result<i32> {
-    let menu = build_menu()?;
+unsafe fn pick(window: HWND, at: WPARAM, shown: &Shown) -> Result<i32> {
+    let menu = build_menu(shown)?;
     // 沒有先取得前景，點選單外面不會關閉。
     let _ = SetForegroundWindow(window);
     let align = if GetSystemMetrics(SM_MENUDROPALIGNMENT) != 0 {
@@ -258,7 +296,7 @@ unsafe extern "system" fn procedure(
     LRESULT(0)
 }
 
-fn create(notify: Notify, dir: &Path) -> Result<HWND> {
+fn create(notify: Notify, dir: &Path, settings: Option<PathBuf>) -> Result<HWND> {
     unsafe {
         let module = GetModuleHandleW(None)?.into();
         let class = WNDCLASSW {
@@ -273,6 +311,7 @@ fn create(notify: Notify, dir: &Path) -> Result<HWND> {
             notify,
             icon_file: dir.join("JuLing.ico"),
             launcher: Launcher::new(dir.to_owned()),
+            settings,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             image: Cell::default(),
             menu_open: Cell::default(),
@@ -300,8 +339,8 @@ fn create(notify: Notify, dir: &Path) -> Result<HWND> {
 }
 
 /// 顯示圖示，直到登出或收到結束要求。
-pub fn run(notify: Notify, dir: &Path, exit: &Handle) -> Result<()> {
-    let window = create(notify, dir)?;
+pub fn run(notify: Notify, dir: &Path, settings: Option<PathBuf>, exit: &Handle) -> Result<()> {
+    let window = create(notify, dir, settings)?;
     let (event, target) = (exit.0 .0 as isize, window.0 as isize);
     // 另用執行緒等待，選單開著時也能馬上結束。
     let watcher = std::thread::spawn(move || unsafe {
@@ -324,6 +363,7 @@ pub fn run(notify: Notify, dir: &Path, exit: &Handle) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preferences::tests::Folder;
 
     thread_local! {
         static CALLS: RefCell<Vec<(u32, String)>> = const { RefCell::new(Vec::new()) };
@@ -355,7 +395,63 @@ mod tests {
     }
 
     fn window() -> HWND {
-        create(record, Path::new(r"C:\juling-tray-missing")).unwrap()
+        create(record, Path::new(r"C:\juling-tray-missing"), None).unwrap()
+    }
+
+    fn choose(window: HWND, id: i32, shown: &Shown) -> Vec<(u32, String)> {
+        CALLS.take();
+        let app = APP.with(|app| app.borrow().clone()).unwrap();
+        app.choose(window, id, shown);
+        CALLS.take()
+    }
+
+    #[test]
+    fn switches_follow_the_check_the_user_saw() {
+        let folder = Folder::new("menu");
+        let dir = Some(folder.0.clone());
+        let window = create(record, Path::new(r"C:\juling-tray-missing"), dir).unwrap();
+        let read = || preferences::read(Some(&folder.0));
+        let id = Preference::Simplified as i32;
+        let shown = read();
+        assert_eq!(choose(window, 0, &shown)[0].0, NIM_SETFOCUS.0);
+        assert_eq!(read(), shown);
+        for _ in 0..2 {
+            let calls = choose(window, id, &shown);
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, NIM_SETFOCUS.0);
+            assert_eq!(read()[0].1, Some(true));
+        }
+        choose(window, id, &read());
+        assert_eq!(read(), shown);
+        send(window, WM_CLOSE, 0, 0);
+        assert!(choose(window, id, &shown).is_empty());
+        assert_eq!(read(), shown);
+    }
+
+    #[test]
+    fn a_failed_switch_is_reported_and_changes_nothing() {
+        let folder = Folder::new("failed");
+        let width = folder.0.join("width.txt");
+        std::fs::write(&width, "?").unwrap();
+        // 用資料夾佔住檔名，讓儲存一定失敗。
+        let mode = folder.0.join("mode.txt");
+        std::fs::create_dir(&mode).unwrap();
+        let dir = Some(folder.0.clone());
+        let window = create(record, Path::new(r"C:\juling-tray-missing"), dir).unwrap();
+        let mut shown = preferences::read(Some(&folder.0));
+        assert_eq!((shown[0].1, shown[1].1), (None, None));
+        shown[0].1 = Some(false);
+        for (item, name) in [
+            (Preference::Simplified, "簡體輸出"),
+            (Preference::FullWidth, "全形標點"),
+        ] {
+            let calls = choose(window, item as i32, &shown);
+            assert_eq!(calls[0].0, NIM_MODIFY.0);
+            assert!(calls[0].1.contains(name));
+        }
+        assert_eq!(std::fs::read_to_string(width).unwrap(), "?");
+        assert!(mode.is_dir());
+        send(window, WM_CLOSE, 0, 0);
     }
 
     fn send(window: HWND, message: u32, wparam: usize, lparam: isize) -> isize {
@@ -405,9 +501,19 @@ mod tests {
     }
 
     #[test]
-    fn menu_lists_version_and_every_tool() {
+    fn menu_lists_version_switches_and_every_tool() {
         unsafe {
-            let menu = build_menu().unwrap();
+            let values = [Some(true), Some(false), Some(true), Some(false), None];
+            let mut shown = preferences::read(None);
+            for (slot, value) in shown.iter_mut().zip(values) {
+                slot.1 = value;
+            }
+            let menu = build_menu(&shown).unwrap();
+            for (item, value) in shown {
+                let state = GetMenuState(menu.0, item as u32, MF_BYCOMMAND);
+                assert_eq!(state & MF_CHECKED.0 != 0, value == Some(true));
+                assert_eq!(state & MF_GRAYED.0 != 0, value.is_none());
+            }
             let texts: Vec<_> = (0..GetMenuItemCount(Some(menu.0)))
                 .map(|position| {
                     let mut text = [0; 64];
@@ -420,6 +526,12 @@ mod tests {
                 texts,
                 [
                     TITLE,
+                    "",
+                    "簡體輸出(&C)",
+                    "全形標點(&W)",
+                    "自動選字(&A)",
+                    "中英混打(&M)",
+                    "即時預測(&P)　目前無法使用",
                     "",
                     "開啟設定(&S)",
                     "話術庫(&L)",

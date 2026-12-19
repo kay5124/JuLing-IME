@@ -1,4 +1,4 @@
-//! 句翎工作列圖示：只提供設定、話術庫、更新和重新啟用的捷徑。
+//! 句翎工作列圖示：切換全域偏好，並提供設定、話術庫、更新和重新啟用的捷徑。
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 #[path = "juling-tray/icon.rs"]
@@ -8,11 +8,17 @@ mod icon;
 mod installed;
 #[path = "juling-tray/instance.rs"]
 mod instance;
+#[path = "juling-tray/preferences.rs"]
+mod preferences;
 #[path = "juling-tray/tools.rs"]
 mod tools;
 
 use instance::{Instance, Mode, Refusal, Version};
-use std::{path::Path, process::ExitCode, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
 use windows::Win32::UI::HiDpi::*;
 
 const FAILED: u8 = 1;
@@ -43,10 +49,11 @@ fn host(
     mode: Mode,
     notify: icon::Notify,
     dir: &Path,
+    settings: Option<PathBuf>,
 ) -> u8 {
     match Instance::acquire(base, sid, version, mode, limit(mode)) {
         Ok(_) if mode == Mode::Exit => 0,
-        Ok(instance) => icon::run(notify, dir, &instance.exit).map_or(FAILED, |_| 0),
+        Ok(instance) => icon::run(notify, dir, settings, &instance.exit).map_or(FAILED, |_| 0),
         Err(Refusal::Running) => 0,
         Err(Refusal::Newer) => NEWER,
         Err(Refusal::Busy) => BUSY,
@@ -81,7 +88,8 @@ fn run() -> Option<u8> {
     }
     let sid = instance::user_sid().ok()?;
     let base = format!("Local\\JuLing.Tray.{sid}");
-    Some(host(&base, &sid, version, mode, icon::shell, dir))
+    let settings = juling_engine::library::user_dir();
+    Some(host(&base, &sid, version, mode, icon::shell, dir, settings))
 }
 
 fn main() -> ExitCode {
@@ -173,6 +181,7 @@ mod tests {
             mode(&args).unwrap(),
             |_, _| true,
             Path::new(r"C:\juling-tray-missing"),
+            None,
         );
         std::process::exit(code.into());
     }
