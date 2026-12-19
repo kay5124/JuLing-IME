@@ -4,6 +4,10 @@
 可寫路徑：native/,installer/,.claude/feature-scope/,.claude/land-check,.gitattributes,.gitignore,.gitmodules,README.md,assets/icon.svg,package.json,scripts/,src/,tests/,vendor/McBopomofoWeb
 
 ## 需求與驗收
+### v0.4.1 升級與重裝
+- 同一個 AppId 及輸入法識別碼，每次安裝把 DLL、圖示、話術庫與更新程式放在同一個新目錄。測試舊檔被鎖定時連續安裝兩次。
+- 完成安裝後只為目前桌面使用者加入句翎，保留原本的預設輸入法、其他鍵盤和話術。已開啟的程式需重開或登出再登入。
+
 ### v0.4.0 圖形話術庫
 - [x] 匯入由使用者自行選檔，預覽新增與重複筆數，確認才一次寫入。重複代碼或相同內容保留原有，讀檔錯誤與取消不改動。個人範本永不納入公開專案。
 - [x] 選單、Ctrl + Shift + 分號、開始功能表共用獨立 Windows 編輯器，原本的話術檔與載入時機不變。

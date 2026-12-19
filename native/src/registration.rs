@@ -2,7 +2,6 @@ use super::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 
-const LANG: u16 = 0x0404;
 const CATEGORIES: &[GUID] = &[
     GUID_TFCAT_TIP_KEYBOARD,
     GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,

@@ -1,0 +1,61 @@
+param([Parameter(Mandatory)][string]$Compiler, [Parameter(Mandatory)][string]$Version)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$root = Split-Path -Parent $PSScriptRoot
+$target = Join-Path $root 'native\target'
+$iss = Join-Path $root 'installer\JuLing.iss'
+$scriptText = Get-Content $iss -Raw -Encoding UTF8
+foreach ($required in @(
+    'AppId={{27D60287-4E75-4B2E-BF22-CF804C5BD477}', 'UsePreviousAppDir=yes',
+    'ValueData: "{code:BinaryDir}\JuLing64-{#Ver}.dll"',
+    'ValueData: "{code:BinaryDir}\JuLing32-{#Ver}.dll"',
+    'ValueData: """{code:BinaryDir}\JuLingUpdate-{#Ver}.exe"""',
+    'Filename: "{code:BinaryDir}\JuLingEditor-{#Ver}.exe"',
+    'ExecAsOriginalUser(', "'--enable'"
+)) {
+    if (!$scriptText.Contains($required)) { throw "Missing installer contract: $required" }
+}
+& $Compiler /Q /DFileTest $iss
+if ($LASTEXITCODE -ne 0) { throw 'File-only installer compilation failed' }
+$setup = Join-Path $target 'JuLing-FileTest.exe'
+$sandbox = Join-Path $target ("repair-" + [guid]::NewGuid().ToString('N'))
+$locks = [Collections.Generic.List[IO.FileStream]]::new()
+function Invoke-FileInstall {
+    $argsList = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="' + $sandbox + '"'))
+    $result = Start-Process -FilePath $setup -ArgumentList $argsList -WindowStyle Hidden -Wait -PassThru
+    if ($result.ExitCode -ne 0) { throw "File-only install failed: $($result.ExitCode)" }
+}
+function Lock-InstalledFile([string]$Path) {
+    $locks.Add([IO.File]::Open($Path, 'Open', 'Read', 'Read'))
+}
+try {
+    [void][IO.Directory]::CreateDirectory($sandbox)
+    foreach ($file in 'Wheat64-0.2.0.dll', 'JuLing64-0.4.0.dll', "JuLing64-$Version.dll") {
+        $legacy = Join-Path $sandbox $file
+        [IO.File]::Copy("$target\x86_64-pc-windows-msvc\release\juling_tip.dll", $legacy)
+        Lock-InstalledFile $legacy
+    }
+    foreach ($slot in 1, 2) {
+        Invoke-FileInstall
+        $dir = Join-Path $sandbox "versions\$Version-$slot"
+        foreach ($file in "JuLing64-$Version.dll", "JuLing32-$Version.dll", "JuLingEditor-$Version.exe",
+                          "JuLingUpdate-$Version.exe", 'juling-enable.exe', 'JuLing.ico', 'traC.ico', 'simC.ico', 'eng.ico') {
+            Lock-InstalledFile (Join-Path $dir $file)
+        }
+        foreach ($arch in 'x86_64', 'i686') {
+            $bits = if ($arch -eq 'x86_64') { '64' } else { '32' }
+            $expected = Get-FileHash "$target\$arch-pc-windows-msvc\release\juling_tip.dll"
+            $actual = Get-FileHash "$dir\JuLing$bits-$Version.dll"
+            if ($actual.Hash -ne $expected.Hash) { throw "Invalid $bits-bit payload" }
+        }
+    }
+    Write-Output 'Locked legacy upgrade and same-version reinstall passed.'
+} finally {
+    foreach ($lock in $locks) { $lock.Dispose() }
+    if (Test-Path -LiteralPath $sandbox) {
+        $resolved = (Resolve-Path -LiteralPath $sandbox).Path
+        if ((Split-Path $resolved -Parent) -ne (Resolve-Path $target).Path -or
+            (Split-Path $resolved -Leaf) -notmatch '^repair-[a-f0-9]{32}$') { throw 'Unexpected sandbox' }
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}

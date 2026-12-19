@@ -14,6 +14,7 @@ function Invoke-JuLingCargo {
 }
 Invoke-JuLingCargo test --locked --manifest-path native/Cargo.toml --workspace
 Invoke-JuLingCargo build --locked --manifest-path native/Cargo.toml --target x86_64-pc-windows-msvc --release -p juling-update -p juling-editor
+Invoke-JuLingCargo build --locked --manifest-path native/Cargo.toml --target x86_64-pc-windows-msvc --release --bin juling-enable
 foreach ($target in 'x86_64-pc-windows-msvc', 'i686-pc-windows-msvc') {
     Invoke-JuLingCargo build --locked --manifest-path native/Cargo.toml --target $target --release --lib --example probe
     $env:JULING_TEST_DIR = Join-Path ([IO.Path]::GetTempPath()) ("juling-probe-" + [guid]::NewGuid().ToString("N"))
@@ -30,8 +31,9 @@ if ($LASTEXITCODE -ne 0 -or @($packages | Where-Object { $_.version -ne $version
     throw 'Native component version mismatch'
 }
 if ($info.FileVersion.Trim() -ne "$version.0") { throw "Unexpected installer version $($info.FileVersion)" }
-$manifest = Get-Content -LiteralPath "$root\native\src\lib.rs" -Encoding UTF8 -Raw
+$manifest = Get-Content -LiteralPath "$root\native\src\profile.rs" -Encoding UTF8 -Raw
 if ($manifest -notmatch 'const DISPLAY_NAME: &str = "([^"]+)"' -or $info.ProductName.Trim() -ne $Matches[1]) {
     throw "Unexpected installer name $($info.ProductName)"
 }
+& "$root\tests\installer-repair.ps1" -Compiler $compiler -Version $version
 Get-FileHash -LiteralPath $setup -Algorithm SHA256 | Format-List

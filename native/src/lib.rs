@@ -11,12 +11,11 @@ use windows::{
 mod edit;
 mod menu;
 mod popup;
+mod profile;
 mod registration;
 mod service;
 
-const DISPLAY_NAME: &str = "句翎注音";
-const CLASS: GUID = GUID::from_u128(0x8bf77cca_4f46_4b48_a3af_28a42a7df711);
-const PROFILE: GUID = GUID::from_u128(0xb187a974_b757_4150_8886_2de4c85c3817);
+use profile::{CLASS, DISPLAY_NAME, LANG, PROFILE};
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static LOCKS: AtomicUsize = AtomicUsize::new(0);
 
