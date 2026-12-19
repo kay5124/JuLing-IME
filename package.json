@@ -1,0 +1,12 @@
+{
+  "name": "wheat-windows",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "setup": "git submodule update --init && npm ci --prefix vendor/McBopomofoWeb --ignore-scripts --no-audit --no-fund",
+    "build": "node scripts/index.cjs && node scripts/build.cjs",
+    "test": "node --test tests/ime.test.cjs",
+    "check": "node scripts/index.cjs --test && npm run build && npm test",
+    "pack:windows": "node scripts/pack.cjs && powershell.exe -NoProfile -NonInteractive -File tests/archive.ps1"
+  }
+}

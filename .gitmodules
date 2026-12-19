@@ -1,0 +1,3 @@
+[submodule "vendor/McBopomofoWeb"]
+	path = vendor/McBopomofoWeb
+	url = https://github.com/openvanilla/McBopomofoWeb.git

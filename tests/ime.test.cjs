@@ -1,0 +1,147 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+process.env.APPDATA = fs.mkdtempSync(path.join(os.tmpdir(), "wheat-test-"));
+const ime = require("../dist/Wheat/index.js");
+const file = path.join(process.env.APPDATA, "PIME", "Wheat", "phrases.txt");
+
+function client() {
+  let state = {env: {isWindows8Above: true}}, seqNum = 0;
+  function call(method, args = {}) {
+    const request = {method, seqNum: ++seqNum, ...args};
+    state = ime.textReducer(request, state);
+    const response = ime.response(request, state);
+    assert.equal(response.seqNum, seqNum);
+    assert.equal(response.success, true);
+    return response;
+  }
+  function key(k, mods = [], repeatFilter = false, char = null) {
+    const keyStates = Array(256).fill(0);
+    for (const mod of mods) keyStates[mod] = 128;
+    const keyCode = typeof k === "number" ? k : k === ";" ? 186 : k.toUpperCase().charCodeAt(0);
+    const charCode = char ?? (typeof k === "number" ? 0 : k.charCodeAt(0));
+    const args = {keyStates, keyCode, charCode};
+    const filter = call("filterKeyDown", args);
+    if (!filter.return) return filter;
+    if (repeatFilter) assert.ok(call("filterKeyDown", args).return);
+    const result = call("onKeyDown", args);
+    if (call("filterKeyUp", args).return) call("onKeyUp", args);
+    return result;
+  }
+  function type(text) { return [...text].map(c => key(c)).at(-1); }
+  call("init");
+  call("onActivate", {isKeyboardOpen: true});
+  return {call, key, type};
+}
+
+test("首次繁體，鍵盤切簡體，候選與輸出一致，重開保留且可從選單切回", () => {
+  const a = client();
+  a.type("5j4up ");
+  assert.equal(a.key(13).commitString, "注音");
+  a.type("ji3");
+  assert.equal(a.key(13).commitString, "我");
+  a.type("5j/ eji6");
+  assert.equal(a.key(13).commitString, "中國");
+  assert.ok(a.key("g", [16,17], false, 7).return);
+  const b = client();
+  assert.equal(b.type("5j/ eji6").compositionString, "中国");
+  assert.ok(b.key(40).candidateList.some(s => s.includes("国")));
+  b.key(27);
+  b.call("onCompositionTerminated");
+  b.type("5j/ eji6");
+  assert.equal(b.key(13).commitString, "中国");
+  const toggle = b.call("onMenu").return.find(x => x.text.includes("簡體"));
+  b.call("onCommand", {id: toggle.id});
+  const c = client();
+  c.type("5j/ eji6");
+  assert.equal(c.key(13).commitString, "中國");
+});
+
+test("單個分號保留ㄤ，組字中不搶快捷鍵，兩次分號開庫且不重複輸入", () => {
+  const a = client();
+  assert.equal(a.key(";", [], true).compositionString, "ㄤ");
+  assert.equal(a.key(";", [17]).return, false);
+  a.call("onCompositionTerminated");
+  assert.ok(a.type(";;").showCandidates);
+  assert.ok(a.type("wait").candidateList[0].includes("稍候"));
+  const result = a.key(13, [], true);
+  assert.equal(result.commitString, "請稍候，我幫您確認。");
+  assert.equal(result.showCandidates, false);
+  assert.equal(a.key(13).return, false);
+  assert.equal(a.type("5;").compositionString, "ㄓㄤ");
+});
+
+test("快捷鍵開庫，讀取編輯後話術，注音查詢、簡體預覽與多行輸出", () => {
+  const a = client();
+  assert.ok(a.call("onMenu").return.some(x => x.text.includes("編輯話術庫")));
+  fs.writeFileSync(file, "\ufeffhi|問候|您好\nwait|稍候|請稍候\\n謝謝。\n");
+  a.key("g", [16,17]);
+  assert.equal(a.key(";", [17]).candidateList.length, 2);
+  a.key(9);
+  assert.equal(a.type("gl").candidateList.length, 1);
+  assert.match(a.key(40).candidateList[0], /请稍候/);
+  assert.equal(a.key(13).commitString, "请稍候\n谢谢。");
+  a.key("g", [16,17]);
+  a.type(";;");
+  assert.equal(a.key("1").commitString, "您好");
+});
+
+test("找不到時不送出，退格、翻頁、取消和失焦清除搜尋", () => {
+  const a = client();
+  fs.writeFileSync(file, Array.from("abcdefghijk", x => x + "|標題|內容" + x).join("\r\n"));
+  a.type(";;z");
+  assert.equal(a.key(13).commitString, "");
+  assert.ok(a.key(8).showCandidates);
+  a.key(34);
+  assert.equal(a.key(13).commitString, "內容j");
+  a.type(";;a");
+  assert.equal(a.key(27).compositionString, "");
+  a.type(";;b");
+  a.call("onCompositionTerminated");
+  assert.equal(a.key(13).return, false);
+  assert.ok(a.type(";;").showCandidates);
+  a.call("onDeactivate");
+  a.call("onActivate", {isKeyboardOpen: true});
+  assert.equal(a.key(13).return, false);
+});
+
+test("格式有誤顯示行號，保留原檔，不送出錯誤文字", () => {
+  const a = client();
+  fs.writeFileSync(file, "# 註解\n無效資料");
+  assert.match(a.type(";;").showMessage.message, /第 2 行/);
+  assert.equal(fs.readFileSync(file, "utf8"), "# 註解\n無效資料");
+});
+
+test("PIME 無編輯工作階段的選單、Shift 放開事件，及初次叫出清單不開訊息窗", () => {
+  fs.writeFileSync(file, "hi|招呼|您好");
+  const a = client();
+  const b = client();
+  const toggle = a.call("onMenu").return.find(x => x.text.includes("簡繁模式"));
+  assert.equal(a.call("onCommand", {id: toggle.id}).showMessage, undefined);
+  assert.match(b.call("onMenu").return[0].text, /簡體/);
+  assert.equal(b.type("5j/ eji6").compositionString, "中国");
+  b.key(13);
+  a.call("onCommand", {id: toggle.id});
+  a.key(16, [16]);
+  assert.equal(a.call("filterKeyUp", {keyCode: 16}).showMessage, undefined);
+  assert.equal(a.key(";").return, false);
+  a.key(16, [16]);
+  a.call("filterKeyUp", {keyCode: 16});
+  const opened = a.key(";", [17]);
+  assert.ok(opened.showCandidates);
+  assert.equal(opened.showMessage, undefined);
+});
+
+test("話術和一般組字分開，另一個視窗不會接手，關閉鍵盤不攔截", () => {
+  const a = client();
+  const b = client();
+  fs.writeFileSync(file, "hi|招呼|您好");
+  a.type(";;hi");
+  assert.equal(b.key(13).return, false);
+  assert.equal(a.key(13).commitString, "您好");
+  b.call("onKeyboardStatusChanged", {opened: false});
+  assert.equal(b.key(";", [17]).return, false);
+  assert.equal(b.key(";").return, false);
+});

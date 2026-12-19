@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+npm run check
+if [[ -f node_modules/PIME/node/node.exe ]]; then
+  node_modules/PIME/node/node.exe --expose-gc tests/pime.cjs node_modules/PIME/node
+fi
+npm run pack:windows
