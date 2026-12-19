@@ -25,9 +25,9 @@ if (!$rc) { throw 'Windows SDK resource compiler not found' }
 $resource = "$root\native\target\JuLingEditor.res"
 & $rc /nologo /d "VER_NUM=$($version.Replace('.',',')),0" /d "VER_TEXT=$version" /i "$root\native\target" /fo $resource "$PSScriptRoot\Editor.rc"
 if ($LASTEXITCODE -ne 0) { throw 'Editor resources failed' }
-Invoke-JuLingCargo rustc --locked --manifest-path native/Cargo.toml --target x86_64-pc-windows-msvc --release -p juling-editor -- "-Clink-arg=$resource"
+Invoke-JuLingCargo rustc --locked --manifest-path native/Cargo.toml --target x86_64-pc-windows-msvc --release -p juling-editor '--' "-Clink-arg=$resource"
 $editor = [Diagnostics.FileVersionInfo]::GetVersionInfo("$root\native\target\x86_64-pc-windows-msvc\release\juling-editor.exe")
-if ($editor.ProductVersion -ne $version) { throw 'Editor version resource mismatch' }
+if ($editor.ProductVersion -ne $version -or !$editor.FileDescription) { throw 'Editor version resource mismatch' }
 Invoke-JuLingCargo build --locked --manifest-path native/Cargo.toml --target x86_64-pc-windows-msvc --release --bin juling-enable
 foreach ($target in 'x86_64-pc-windows-msvc', 'i686-pc-windows-msvc') {
     Invoke-JuLingCargo build --locked --manifest-path native/Cargo.toml --target $target --release --lib --example probe
