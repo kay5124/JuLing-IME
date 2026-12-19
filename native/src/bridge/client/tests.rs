@@ -91,9 +91,33 @@ fn upgrade_without_restarting_host() {
         assert!(r.wants(v, false, false), "vk={v}");
         r.press(v, false, false).unwrap()
     };
+    if let Some(previous) = std::env::var_os("JULING_PREVIOUS_WORKER") {
+        rt.remote = Some(Session::start(Path::new(&previous), "0.6.0").unwrap());
+        let old = pid(&rt);
+        for v in [186, 186] {
+            press(&mut rt, v);
+        }
+        rt.switch(&current, BUILD);
+        assert_eq!(pid(&rt), old);
+        assert_eq!(press(&mut rt, 13).as_deref(), Some("第一行\n第二行"));
+    }
     rt.switch(&current, BUILD);
     let first = pid(&rt);
+    assert_eq!(rt.version(), BUILD);
     assert_ne!(first, 0);
+    let marks = dir.join("phrase-groups.txt");
+    std::fs::write(dir.join("phrases.txt"), "a|甲|甲\nb|乙|乙").unwrap();
+    std::fs::write(&marks, "b\t1\t其他\n").unwrap();
+    for v in [186, 186, 39] {
+        press(&mut rt, v);
+    }
+    assert_eq!(press(&mut rt, 13).as_deref(), Some("乙"));
+    assert!(rt.press(186, false, true).unwrap().is_none());
+    press(&mut rt, 37);
+    assert_eq!(press(&mut rt, 13).as_deref(), Some("甲"));
+    println!("Worker {BUILD} verified starred and uncategorized replies on both shortcuts");
+    std::fs::remove_file(marks).unwrap();
+    std::fs::write(dir.join("phrases.txt"), "hi|測試|第一行\\n第二行").unwrap();
     assert!(rt.press(53, false, false).unwrap().is_none());
     assert!(rt.active());
     let popup = Popup::default();

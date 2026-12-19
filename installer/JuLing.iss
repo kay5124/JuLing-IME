@@ -1,4 +1,4 @@
-﻿#define Ver "0.6.0"
+﻿#define Ver "0.6.1"
 #define ClassId "{{8BF77CCA-4F46-4B48-A3AF-28A42A7DF711}"
 #define ComPath "Software\Classes\CLSID\" + ClassId
 [Setup]
