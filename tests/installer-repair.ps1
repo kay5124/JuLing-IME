@@ -42,11 +42,19 @@ try {
         Invoke-FileInstall
         $dir = Join-Path $sandbox "versions\$Version-$slot"
         $shell = New-Object -ComObject WScript.Shell
-        $links = @(Get-ChildItem -LiteralPath "$sandbox\menu" -Filter '*.lnk' | ForEach-Object {
-            $shell.CreateShortcut($_.FullName)
-        })
-        if ($links.Count -ne 2 -or @($links | Where-Object Arguments -eq '--settings').Count -ne 1) {
-            throw 'Expected separate settings and library shortcuts'
+        $files = @(Get-ChildItem -LiteralPath "$sandbox\menu" -Filter '*.lnk' -File -Force)
+        if ($files.Count -ne 2) { throw "Expected two shortcuts, got $($files.Count) at install $slot" }
+        $links = foreach ($file in $files) {
+            if (!$scriptText.Contains(('{#MenuDir}\' + $file.BaseName + '"'))) {
+                throw "Unexpected shortcut name: $($file.Name)"
+            }
+            $probe = Join-Path $sandbox ("inspect-" + [guid]::NewGuid().ToString('N') + ".lnk")
+            [IO.File]::Copy($file.FullName, $probe)
+            $shell.CreateShortcut($probe)
+        }
+        if (@($links | Where-Object { $_.Arguments -eq '--settings' }).Count -ne 1 -or
+            @($links | Where-Object { !$_.Arguments }).Count -ne 1) {
+            throw "Unexpected shortcut arguments at install $slot [$($links.Arguments -join ',')]"
         }
         foreach ($link in $links) {
             if ($link.TargetPath -ne "$dir\JuLingEditor-$Version.exe" -or
