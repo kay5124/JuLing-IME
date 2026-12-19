@@ -22,7 +22,7 @@ pub struct State {
     pub origin: RefCell<Option<Target>>,
     pub(crate) inline: RefCell<Option<Rc<edit::Inline>>>,
     pub epoch: Cell<u64>,
-    pub pending: Cell<bool>,
+    pub pending: Cell<Option<Key>>,
     pub queue: RefCell<VecDeque<Key>>,
     pub client: Cell<u32>,
     pub manager: RefCell<Option<ITfThreadMgr>>,
@@ -33,7 +33,7 @@ impl State {
     pub fn reset(&self) {
         let inline = self.inline.take();
         self.epoch.set(self.epoch.get().wrapping_add(1));
-        self.pending.set(false);
+        self.pending.set(None);
         self.queue.borrow_mut().clear();
         self.origin.take();
         let mut changed_segment = false;
@@ -168,7 +168,7 @@ impl Tip {
                 origin: RefCell::default(),
                 inline: RefCell::default(),
                 epoch: Cell::new(0),
-                pending: Cell::new(false),
+                pending: Cell::new(None),
                 queue: RefCell::default(),
                 client: Cell::new(0),
                 manager: RefCell::default(),
@@ -274,6 +274,18 @@ impl Key {
     pub(crate) fn shift_key(self) -> bool {
         matches!(self.vk, 16 | 160 | 161)
     }
+
+    fn waits_for_edit(self, current: Key, queue: &VecDeque<Key>) -> bool {
+        if matches!(self.vk, 8 | 9 | 13 | 27 | 32 | 33..=40) {
+            return true;
+        }
+        let previous = queue.back().copied().unwrap_or(current);
+        !self.ctrl
+            && !self.shift
+            && !previous.ctrl
+            && !previous.shift
+            && juling_engine::is_zhuyin_tone_pair(previous.vk, self.vk)
+    }
 }
 
 impl Tip_Impl {
@@ -282,7 +294,7 @@ impl Tip_Impl {
             let ready = !k.ctrl
                 && !k.other
                 && !self.state.secure.get()
-                && !self.state.pending.get()
+                && self.state.pending.get().is_none()
                 && ctx.is_some_and(|c| !edit::blocked(c))
                 && self
                     .state
@@ -310,7 +322,12 @@ impl Tip_Impl {
         if self.state.english.get() {
             return false;
         }
-        if self.state.pending.get() && matches!(k.vk, 8 | 9 | 13 | 27 | 32 | 33..=40) {
+        if self
+            .state
+            .pending
+            .get()
+            .is_some_and(|current| k.waits_for_edit(current, &self.state.queue.borrow()))
+        {
             return true;
         }
         self.state
@@ -391,7 +408,7 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
             self.state.toggle();
             return Ok(true.into());
         }
-        if self.state.pending.get() {
+        if self.state.pending.get().is_some() {
             if k.vk == 27 || self.state.queue.borrow().len() >= 32 {
                 self.cancel()
             } else {
@@ -463,6 +480,34 @@ impl ITfThreadMgrEventSink_Impl for Tip_Impl {
         self.cancel();
         Ok(())
     }
+}
+
+#[test]
+fn tone_digits_wait_for_zhuyin_but_not_for_an_unrelated_edit() {
+    let plain = |vk| Key {
+        vk,
+        ctrl: false,
+        shift: false,
+        other: false,
+    };
+    let initial = plain(b'U'.into());
+    let enter = plain(13);
+    let empty = VecDeque::new();
+    for digit in b"6347" {
+        let tone = plain((*digit).into());
+        assert!(tone.waits_for_edit(initial, &empty));
+        assert!(tone.waits_for_edit(enter, &VecDeque::from([initial])));
+        assert!(!tone.waits_for_edit(initial, &VecDeque::from([enter])));
+        assert!(!tone.waits_for_edit(enter, &empty));
+        assert!(!Key { ctrl: true, ..tone }.waits_for_edit(initial, &empty));
+        assert!(!Key {
+            shift: true,
+            ..tone
+        }
+        .waits_for_edit(initial, &empty));
+    }
+    assert!(!plain(0x66).waits_for_edit(initial, &empty));
+    assert!(enter.waits_for_edit(initial, &empty));
 }
 
 #[test]

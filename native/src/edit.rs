@@ -333,8 +333,9 @@ impl ITfEditSession_Impl for Edit_Impl {
                 break;
             };
             key = next;
+            self.state.pending.set(Some(key));
         }
-        self.state.pending.set(false);
+        self.state.pending.set(None);
         Ok(())
     }
 }
@@ -362,7 +363,7 @@ pub fn request(state: Rc<State>, ctx: &ITfContext, key: Key) -> Result<bool> {
         called: called.clone(),
     }
     .into();
-    state.pending.set(true);
+    state.pending.set(Some(key));
     let ask = |flags| unsafe {
         ctx.RequestEditSession(state.client.get(), &session, flags)
             .and_then(|hr| hr.ok())

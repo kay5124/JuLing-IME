@@ -46,6 +46,16 @@ pub fn save_prediction(dir: &Path, value: bool) -> std::io::Result<()> {
     storage::save_switch(dir, PREDICTION_FILE, value)
 }
 
+pub fn is_zhuyin_tone_pair(previous: u16, next: u16) -> bool {
+    let Some(next) = ascii(next, false) else {
+        return false;
+    };
+    next != b' '
+        && bopomofo::tone(next).is_some()
+        && ascii(previous, false)
+            .is_some_and(|key| bopomofo::component(key).is_some() || bopomofo::tone(key).is_some())
+}
+
 enum Action {
     Toggle,
     Width,
@@ -149,6 +159,9 @@ impl Engine {
 
     pub fn press(&mut self, vk: u16, shift: bool, ctrl: bool) -> Option<String> {
         let action = self.action(vk, shift, ctrl)?;
+        if matches!(action, Action::Tone(_)) && self.composition.pending.is_empty() {
+            return None;
+        }
         self.notice = None;
         if !matches!(
             action,
@@ -666,7 +679,8 @@ impl Engine {
                 return Some(Action::Component(group, value));
             }
             if let Some(tone) = bopomofo::tone(key) {
-                return (!self.composition.pending.is_empty()).then_some(Action::Tone(tone));
+                return (active && (key != b' ' || !self.composition.pending.is_empty()))
+                    .then_some(Action::Tone(tone));
             }
         }
         punctuation(key, false, self.full_width).map(Action::Punctuation)

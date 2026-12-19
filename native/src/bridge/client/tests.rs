@@ -162,6 +162,8 @@ fn upgrade_without_restarting_host() {
         assert_eq!(press(&mut rt, v), None);
     }
     assert_eq!(rt.preedit().unwrap().text, "中國");
+    assert_eq!(press(&mut rt, b'6'.into()), None);
+    assert_eq!(rt.preedit().unwrap().text, "中國");
     rt.show(&popup, Some(POINT { x: 20, y: 20 }), true).unwrap();
     assert!(desktop.has_candidate(first), "complete phrase predictions");
     press(&mut rt, 16);

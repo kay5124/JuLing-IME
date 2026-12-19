@@ -71,6 +71,57 @@ fn type_keys(engine: &mut Engine, text: &str) {
 }
 
 #[test]
+fn tone_digits_never_escape_an_unconfirmed_sentence() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "5j/ eji6");
+    assert_preedit(&engine, "中國", 2, 2);
+    let suggestions = engine.inline_popup();
+    for tone in b"66347" {
+        assert_eq!(key(&mut engine, (*tone).into()), None);
+        assert_preedit(&engine, "中國", 2, 2);
+        assert_eq!(engine.inline_popup(), suggestions);
+    }
+    type_keys(&mut engine, "su3cl3");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("中國你好"));
+    assert!(!engine.wants(b'6'.into(), false, false));
+}
+
+#[test]
+fn tone_digits_keep_their_other_roles() {
+    fn choose_sixth(engine: &mut Engine) -> String {
+        let popup = engine.inline_popup();
+        let sixth = popup
+            .lines()
+            .nth(5)
+            .unwrap()
+            .trim_start()
+            .strip_prefix("6. ")
+            .unwrap();
+        key(engine, b'6'.into());
+        assert_eq!(engine.preedit().unwrap().text, sixth);
+        sixth.to_owned()
+    }
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    for tone in b"6347" {
+        assert!(!engine.wants((*tone).into(), false, false));
+    }
+    type_keys(&mut engine, "su3cl3");
+    assert!(!engine.wants(0x66, false, false));
+    assert!(!engine.wants(b'6'.into(), false, true));
+    key(&mut engine, TAB);
+    choose_sixth(&mut engine);
+    engine.clear();
+    type_keys(&mut engine, "su3");
+    key(&mut engine, DOWN);
+    let sixth = choose_sixth(&mut engine);
+    key(&mut engine, 16);
+    type_keys(&mut engine, "6347");
+    assert_eq!(key(&mut engine, ENTER), Some(format!("{sixth}6347")));
+}
+
+#[test]
 fn memory_switch_round_trips_and_clearing_preserves_preferences() {
     let dir = DataDir::new();
     let mut engine = dir.engine();
