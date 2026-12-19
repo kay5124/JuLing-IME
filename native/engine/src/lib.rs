@@ -92,7 +92,7 @@ pub struct Engine {
     prediction_cursor: Option<usize>,
     phrases: Option<Picker>,
     notice: Option<String>,
-    writer: Option<std::sync::mpsc::SyncSender<memory::Update>>,
+    writer: Option<memory::Writer>,
 }
 
 impl Engine {
@@ -521,26 +521,7 @@ impl Engine {
     }
 
     pub fn start_memory_writer(&mut self) {
-        let dir = self.dir.clone();
-        let (sender, receiver) = std::sync::mpsc::sync_channel::<memory::Update>(16);
-        if std::thread::Builder::new()
-            .name("selection-memory".into())
-            .spawn(move || {
-                for update in receiver {
-                    for _ in 0..8 {
-                        match update.save(&dir) {
-                            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                                std::thread::sleep(std::time::Duration::from_millis(5))
-                            }
-                            _ => break,
-                        }
-                    }
-                }
-            })
-            .is_ok()
-        {
-            self.writer = Some(sender);
-        }
+        self.writer.get_or_insert_with(memory::Writer::default);
     }
 
     fn commit(&mut self, punctuation: Option<&str>) -> String {
@@ -549,8 +530,8 @@ impl Engine {
         }
         let mut text = self.composition.display();
         if let Some(update) = self.composition.learn() {
-            if let Some(writer) = &self.writer {
-                let _ = writer.try_send(update);
+            if let Some(writer) = &mut self.writer {
+                writer.send(&self.dir, update);
             } else {
                 let _ = update.save(&self.dir);
             }

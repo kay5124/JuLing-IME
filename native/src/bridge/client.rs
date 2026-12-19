@@ -223,6 +223,7 @@ impl Runtime {
         if self.remote.is_some() {
             self.request(PRESS, key(vk, shift, ctrl), POINT::default())
         } else {
+            self.local.start_memory_writer();
             Ok(self.local.press(vk, shift, ctrl))
         }
     }

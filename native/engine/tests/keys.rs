@@ -184,6 +184,41 @@ fn memory_learns_only_final_handpicked_dictionary_words() {
 }
 
 #[test]
+fn memory_clear_removes_only_interrupted_selection_writes() {
+    let dir = DataDir::new();
+    let interrupted = dir.0.join(".selection-memory.txt.123.45.tmp");
+    let other = dir.0.join(".selection-memory.txt.my.notes.tmp");
+    fs::write(&interrupted, "舊記憶").unwrap();
+    fs::write(&other, "其他檔案").unwrap();
+    juling_engine::clear_memory(&dir.0).unwrap();
+    assert!(!interrupted.exists());
+    assert_eq!(fs::read_to_string(other).unwrap(), "其他檔案");
+}
+
+#[test]
+fn memory_writer_drains_on_close_and_merges_different_windows() {
+    let dir = DataDir::new();
+    let mut a = dir.engine();
+    let mut b = dir.engine();
+    a.start_memory_writer();
+    b.start_memory_writer();
+    for (instance, keys, choice) in [(&mut a, "su3", "妳"), (&mut b, "cl3", "郝")] {
+        type_keys(instance, keys);
+        key(instance, DOWN);
+        select_popup_text(instance, choice);
+        assert_eq!(key(instance, ENTER).as_deref(), Some(choice));
+    }
+    drop(a);
+    drop(b);
+    let mut c = dir.engine();
+    for (keys, choice) in [("su3", "妳"), ("cl3", "郝")] {
+        type_keys(&mut c, keys);
+        assert_eq!(c.view(), choice);
+        c.clear();
+    }
+}
+
+#[test]
 fn memory_fails_closed_and_does_not_block_commits() {
     let dir = DataDir::new();
     let mut engine = dir.engine();

@@ -22,6 +22,75 @@ pub(crate) struct Update {
     choices: Vec<(String, String)>,
 }
 
+#[derive(Default)]
+pub(crate) struct Writer {
+    sender: Option<std::sync::mpsc::SyncSender<Update>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Writer {
+    pub fn send(&mut self, dir: &Path, update: Update) {
+        if self.sender.is_none() {
+            let dir = dir.to_owned();
+            let (sender, receiver) = std::sync::mpsc::sync_channel::<Update>(16);
+            let Ok(thread) = std::thread::Builder::new()
+                .name("selection-memory".into())
+                .spawn(move || {
+                    for update in receiver {
+                        for _ in 0..20 {
+                            match update.save(&dir) {
+                                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                                    std::thread::sleep(std::time::Duration::from_millis(5))
+                                }
+                                _ => break,
+                            }
+                        }
+                    }
+                })
+            else {
+                return;
+            };
+            self.thread = Some(thread);
+            self.sender = Some(sender);
+        }
+        if let Some(sender) = &self.sender {
+            let _ = sender.try_send(update);
+        }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn remove_interrupted_writes(dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((pid, serial)) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(".selection-memory.txt."))
+            .and_then(|n| n.strip_suffix(".tmp"))
+            .and_then(|n| n.split_once('.'))
+        else {
+            continue;
+        };
+        if [pid, serial]
+            .iter()
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            && entry.file_type()?.is_file()
+        {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 impl Update {
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         Memory::update(dir, false, |state| {
@@ -170,7 +239,11 @@ impl Memory {
         for (key, word) in state.entries {
             out.push_str(&format!("{key}\t{word}\n"));
         }
-        storage::write_atomic(dir, FILE, &out, true)
+        storage::write_atomic(dir, FILE, &out, true)?;
+        if clearing {
+            remove_interrupted_writes(dir)?;
+        }
+        Ok(())
     }
 }
 
