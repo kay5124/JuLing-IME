@@ -29,7 +29,7 @@ fn place(p: POINT, w: i32, h: i32, area: RECT, dpi: i32) -> (i32, i32) {
     )
 }
 
-unsafe fn fallback() -> POINT {
+pub(crate) unsafe fn fallback() -> POINT {
     let mut p = POINT::default();
     let hwnd = GetFocus();
     if !hwnd.is_invalid() && GetCaretPos(&mut p).is_ok() && ClientToScreen(hwnd, &mut p).as_bool() {

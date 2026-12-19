@@ -1,0 +1,254 @@
+use super::*;
+#[cfg(test)]
+mod tests;
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+struct Session {
+    pipe: Channel,
+    process: Handle,
+    path: PathBuf,
+    version: String,
+    last: Packet,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SetEvent(self.pipe.stop.0);
+            if WaitForSingleObject(self.process.0, 30) == WAIT_TIMEOUT {
+                let _ = TerminateProcess(self.process.0, 1);
+            }
+        }
+    }
+}
+
+impl Session {
+    fn start(path: &Path, expected: &str) -> Result<Self> {
+        let (pipe, process) = channel::spawn(path)?;
+        let mut session = Self {
+            pipe,
+            process,
+            path: path.into(),
+            version: expected.into(),
+            last: Packet::new(),
+        };
+        session.wait(0, READY, 300)?;
+        Ok(session)
+    }
+
+    fn alive(&self) -> bool {
+        unsafe { WaitForSingleObject(self.process.0, 0) == WAIT_TIMEOUT }
+    }
+
+    fn wait(&mut self, seq: u32, op: u32, timeout: u32) -> Result<Option<String>> {
+        let handles = [self.pipe.reply.0, self.process.0];
+        if unsafe { WaitForMultipleObjects(&handles, false, timeout) } != WAIT_OBJECT_0 {
+            return Err(E_FAIL.into());
+        }
+        let response = self.pipe.receive(seq)?;
+        if response.op != op
+            || Some(response.build) != version(&self.version)
+            || response.flags & !31 != 0
+            || (op != PRESS && response.length != 0)
+        {
+            return Err(E_FAIL.into());
+        }
+        self.last = response;
+        self.pipe.take_text(&response)
+    }
+
+    fn send(&mut self, op: u32, key: u32, point: POINT) -> Result<Option<String>> {
+        let mut packet = Packet::new();
+        packet.seq = self.last.seq.wrapping_add(1);
+        packet.op = op;
+        packet.key = key;
+        packet.x = point.x;
+        packet.y = point.y;
+        self.pipe.send(&packet, &[], self.pipe.request.0)?;
+        self.wait(packet.seq, op, 180)
+    }
+}
+
+pub(crate) struct Runtime {
+    local: Engine,
+    remote: Option<Session>,
+    retry: Option<Instant>,
+}
+
+impl Runtime {
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            local: Engine::new(dir),
+            remote: None,
+            retry: None,
+        }
+    }
+
+    pub fn version(&self) -> &str {
+        self.remote.as_ref().map_or(BUILD, |s| s.version.as_str())
+    }
+
+    fn switch(&mut self, path: &Path, expected: &str) {
+        if self.active()
+            || version(expected) < version(self.version())
+            || self
+                .remote
+                .as_ref()
+                .is_some_and(|s| s.path == path && s.version == expected)
+        {
+            return;
+        }
+        match Session::start(path, expected) {
+            Ok(next) => {
+                self.local.clear();
+                self.remote = Some(next);
+                self.retry = None;
+            }
+            Err(_) => self.retry = Some(Instant::now()),
+        }
+    }
+
+    pub fn prepare(&mut self) {
+        if self.active() {
+            return;
+        }
+        if self.remote.as_ref().is_some_and(|s| !s.alive()) {
+            self.disconnect();
+        }
+        if self
+            .retry
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+        {
+            return;
+        }
+        if let Some((dir, ver)) = crate::installed::installed() {
+            let exe = dir.join(format!("JuLingEngine-{ver}.exe"));
+            if exe.is_file() {
+                self.switch(&exe, &ver);
+            }
+        }
+    }
+
+    pub fn disconnect(&mut self) {
+        self.remote = None;
+        self.local.clear();
+        self.local.refresh_mode();
+    }
+
+    fn request(&mut self, op: u32, key: u32, pos: POINT) -> Result<Option<String>> {
+        let answer = self.remote.as_mut().ok_or(E_FAIL)?.send(op, key, pos);
+        if answer.is_err() {
+            self.disconnect();
+            self.retry = Some(Instant::now());
+        }
+        answer
+    }
+
+    fn flag(&self, mask: u32, local: impl FnOnce(&Engine) -> bool) -> bool {
+        self.remote
+            .as_ref()
+            .map_or_else(|| local(&self.local), |s| s.last.flags & mask != 0)
+    }
+
+    pub fn active(&self) -> bool {
+        self.flag(ACTIVE, |e| !e.view().is_empty())
+    }
+    pub fn simplified(&self) -> bool {
+        self.flag(SIMPLE, Engine::simplified)
+    }
+    pub fn full_width(&self) -> bool {
+        self.flag(FULL, Engine::full_width)
+    }
+    pub fn auto_select(&self) -> bool {
+        self.flag(AUTO, Engine::auto_select)
+    }
+    pub fn can_switch_language(&self) -> bool {
+        self.flag(SHIFT_OK, Engine::can_switch_language)
+    }
+    pub fn width_label(&self) -> &'static str {
+        if self.full_width() {
+            "全形"
+        } else {
+            "半形"
+        }
+    }
+
+    pub fn wants(&self, vk: u16, shift: bool, ctrl: bool) -> bool {
+        vk < 256
+            && self.remote.as_ref().map_or_else(
+                || self.local.wants(vk, shift, ctrl),
+                |s| s.last.wants(key(vk, shift, ctrl)),
+            )
+    }
+
+    pub fn press(&mut self, vk: u16, shift: bool, ctrl: bool) -> Result<Option<String>> {
+        if self.remote.is_some() {
+            self.request(PRESS, key(vk, shift, ctrl), POINT::default())
+        } else {
+            Ok(self.local.press(vk, shift, ctrl))
+        }
+    }
+
+    pub fn commit_for_shift(&mut self) -> Result<Option<String>> {
+        if self.wants(13, false, false) {
+            self.press(13, false, false)
+        } else {
+            self.clear();
+            Ok(None)
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.local.clear();
+        if self.remote.is_some() && self.active() {
+            let _ = self.request(CLEAR, 0, POINT::default());
+        }
+    }
+
+    pub fn show(&mut self, popup: &Popup, at: Option<POINT>) -> Result<()> {
+        if !self.active() {
+            popup.hide();
+        } else if self.remote.is_some() {
+            popup.hide();
+            let mut point = at.unwrap_or_else(|| unsafe { crate::popup::fallback() });
+            unsafe {
+                use windows::Win32::UI::{HiDpi::*, Input::KeyboardAndMouse::GetFocus};
+                let focus = GetFocus();
+                if !focus.is_invalid()
+                    && GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext())
+                        != DPI_AWARENESS_PER_MONITOR_AWARE
+                {
+                    let _ = LogicalToPhysicalPointForPerMonitorDPI(Some(focus), &mut point);
+                }
+            }
+            self.request(SHOW, 0, point)?;
+        } else {
+            popup.show_input(&self.local.view(), at, self.width_label());
+        }
+        Ok(())
+    }
+
+    pub fn refresh_mode(&mut self) {
+        self.local.refresh_mode();
+        if self.remote.is_some() {
+            if !self.active() && self.remote.as_ref().is_some_and(|s| !s.alive()) {
+                self.disconnect();
+            } else {
+                let _ = self.request(REFRESH, 0, POINT::default());
+            }
+        }
+    }
+
+    pub fn change(&mut self, toggle: fn(&mut Engine)) {
+        if self.remote.is_some() {
+            self.local.refresh_mode();
+        }
+        toggle(&mut self.local);
+        if self.remote.is_some() {
+            let _ = self.request(REFRESH, 0, POINT::default());
+        }
+    }
+}

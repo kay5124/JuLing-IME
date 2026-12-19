@@ -1,0 +1,171 @@
+mod channel;
+mod client;
+use crate::{installed::version, popup::Popup};
+use channel::{Channel, Handle};
+pub(crate) use client::Runtime;
+use juling_engine::Engine;
+use windows::{
+    core::*,
+    Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::*},
+};
+
+const PROTOCOL: u32 = 0x4A4C_0001;
+const MAX_TEXT: usize = 4 * 1024 * 1024;
+const BUILD: &str = env!("CARGO_PKG_VERSION");
+const READY: u32 = 0;
+const PRESS: u32 = 1;
+const SHOW: u32 = 2;
+const CLEAR: u32 = 3;
+const REFRESH: u32 = 4;
+const SIMPLE: u32 = 1;
+const FULL: u32 = 2;
+const AUTO: u32 = 4;
+const ACTIVE: u32 = 8;
+const SHIFT_OK: u32 = 16;
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Packet {
+    protocol: u32,
+    seq: u32,
+    op: u32,
+    build: [u32; 3],
+    key: u32,
+    x: i32,
+    y: i32,
+    flags: u32,
+    length: u32,
+    keys: [u8; 128],
+}
+const _: () = assert!(size_of::<Packet>() == 172);
+
+fn key(vk: u16, shift: bool, ctrl: bool) -> u32 {
+    u32::from(vk) | ((shift as u32) << 8) | ((ctrl as u32) << 9)
+}
+
+impl Packet {
+    fn new() -> Self {
+        Self {
+            protocol: PROTOCOL,
+            seq: 0,
+            op: READY,
+            build: version(BUILD).unwrap(),
+            key: 0,
+            x: 0,
+            y: 0,
+            flags: 0,
+            length: 0,
+            keys: [0; 128],
+        }
+    }
+
+    fn snapshot(&mut self, engine: &Engine, visible: bool) {
+        self.flags = (engine.simplified() as u32 * SIMPLE)
+            | (engine.full_width() as u32 * FULL)
+            | (engine.auto_select() as u32 * AUTO)
+            | (visible as u32 * ACTIVE)
+            | (engine.can_switch_language() as u32 * SHIFT_OK);
+        self.keys.fill(0);
+        for k in 0..1024 {
+            if engine.wants((k & 255) as u16, k & 256 != 0, k & 512 != 0) {
+                self.keys[k / 8] |= 1 << (k % 8);
+            }
+        }
+    }
+
+    fn wants(&self, k: u32) -> bool {
+        k < 1024 && self.keys[k as usize / 8] & (1 << (k % 8)) != 0
+    }
+}
+
+fn serve_session(pipe: Channel, parent: Handle, build: [u32; 3]) -> Result<()> {
+    let mut engine = Engine::new(juling_engine::library::user_dir().ok_or(E_FAIL)?);
+    let popup = Popup::default();
+    let mut view = engine.view();
+    let mut response = Packet::new();
+    response.build = build;
+    response.snapshot(&engine, !view.is_empty());
+    pipe.send(&response, &[], pipe.reply.0)?;
+    let wait = [parent.0, pipe.stop.0, pipe.request.0];
+    loop {
+        let timeout = if view.is_empty() { 60_000 } else { INFINITE };
+        match unsafe { MsgWaitForMultipleObjects(Some(&wait), false, timeout, QS_ALLINPUT) }.0 {
+            0 | 1 | 258 => return Ok(()),
+            2 => (),
+            3 => {
+                let mut msg = MSG::default();
+                unsafe {
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        if msg.message == WM_QUIT {
+                            return Ok(());
+                        }
+                        DispatchMessageW(&msg);
+                    }
+                }
+                continue;
+            }
+            _ => return Err(E_FAIL.into()),
+        }
+        let request = pipe.receive(response.seq.wrapping_add(1))?;
+        response.seq = request.seq;
+        response.op = request.op;
+        let mut text = None;
+        match request.op {
+            PRESS if response.wants(request.key) => {
+                let k = request.key;
+                text = engine.press((k & 255) as u16, k & 256 != 0, k & 512 != 0);
+            }
+            SHOW => {
+                let at = POINT {
+                    x: request.x,
+                    y: request.y,
+                };
+                popup.show_input(&view, Some(at), engine.width_label());
+            }
+            CLEAR => engine.clear(),
+            REFRESH => engine.refresh_mode(),
+            _ => return Err(E_INVALIDARG.into()),
+        }
+        if request.op != SHOW {
+            view = engine.view();
+            if view.is_empty() || request.op == CLEAR {
+                popup.hide();
+            }
+            response.snapshot(&engine, !view.is_empty());
+        }
+        let bytes = text.as_deref().unwrap_or("").as_bytes();
+        response.length = bytes.len() as u32;
+        pipe.send(&response, bytes, pipe.reply.0)?;
+    }
+}
+
+pub fn serve(build: &str) -> Result<()> {
+    use windows::Win32::UI::HiDpi::*;
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
+    }
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() != Some("--session-v1") {
+        return Err(E_INVALIDARG.into());
+    }
+    let mut next = || -> Result<Handle> {
+        let value = args
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or(E_INVALIDARG)?;
+        let h = HANDLE(value as usize as _);
+        if h.is_invalid() {
+            return Err(E_INVALIDARG.into());
+        }
+        unsafe {
+            SetHandleInformation(h, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0))?;
+        }
+        Ok(Handle(h))
+    };
+    let pipe = Channel::map([next()?, next()?, next()?, next()?])?;
+    let parent = next()?;
+    if args.next().is_some() {
+        return Err(E_INVALIDARG.into());
+    }
+    serve_session(pipe, parent, version(build).ok_or(E_INVALIDARG)?)
+}

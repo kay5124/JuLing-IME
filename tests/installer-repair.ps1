@@ -53,9 +53,12 @@ try {
                 $link.IconLocation.Split(',')[0] -ne "$dir\JuLing.ico") { throw 'Stale shortcut target or icon' }
         }
         foreach ($file in "JuLing64-$Version.dll", "JuLing32-$Version.dll", "JuLingEditor-$Version.exe",
-                          "JuLingUpdate-$Version.exe", 'juling-enable.exe', 'JuLing.ico', 'traC.ico', 'simC.ico', 'eng.ico') {
+                          "JuLingEngine-$Version.exe", "JuLingUpdate-$Version.exe", 'juling-enable.exe', 'JuLing.ico', 'traC.ico', 'simC.ico', 'eng.ico') {
             Lock-InstalledFile (Join-Path $dir $file)
         }
+        $expectedWorker = Get-FileHash "$target\x86_64-pc-windows-msvc\release\juling-engine.exe"
+        $actualWorker = Get-FileHash "$dir\JuLingEngine-$Version.exe"
+        if ($actualWorker.Hash -ne $expectedWorker.Hash) { throw 'Invalid engine payload' }
         foreach ($arch in 'x86_64', 'i686') {
             $bits = if ($arch -eq 'x86_64') { '64' } else { '32' }
             $expected = Get-FileHash "$target\$arch-pc-windows-msvc\release\juling_tip.dll"
