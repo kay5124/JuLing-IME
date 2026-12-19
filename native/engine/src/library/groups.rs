@@ -18,6 +18,7 @@ fn valid(category: &str) -> bool {
 pub(crate) fn parse(raw: &str, entries: &[Entry]) -> Result<Groups, String> {
     let error = "分類檔損壞，請先還原 phrase-groups.txt。原有話術仍能使用。";
     let mut groups = Groups::new();
+    let mut codes = HashSet::new();
     for line in raw.lines() {
         let mut fields = line.split('\t');
         let code = fields.next().unwrap_or_default();
@@ -30,7 +31,7 @@ pub(crate) fn parse(raw: &str, entries: &[Entry]) -> Result<Groups, String> {
         if fields.next().is_some()
             || code.is_empty()
             || !code.bytes().all(is_code_key)
-            || groups.contains_key(code)
+            || !codes.insert(code)
             || !valid(category)
         {
             return Err(error.into());

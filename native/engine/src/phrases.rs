@@ -195,7 +195,7 @@ impl Picker {
             } else {
                 ""
             };
-            format!("{star}{} · {title}  {preview}{ellipsis}", entry.code)
+            format!("{} · {star}{title}  {preview}{ellipsis}", entry.code)
         });
         out
     }

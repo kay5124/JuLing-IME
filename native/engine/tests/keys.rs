@@ -634,6 +634,28 @@ fn deleting_duplicate_codes_together_and_handling_corrupt_groups() {
 }
 
 #[test]
+fn organizing_an_incomplete_library_preserves_the_original_and_rejects_duplicate_marks() {
+    use juling_engine::library::Library;
+    let dir = DataDir::new();
+    let path = dir.0.join("phrase-groups.txt");
+    let original = "hi|問候|您好\nwait||請稍候\n";
+    let groups = "hi\t1\t入金\nwait\t1\t其他\n";
+    fs::write(dir.0.join("phrases.txt"), original).unwrap();
+    fs::write(&path, groups).unwrap();
+    let mut library = Library::open_at(dir.0.clone()).unwrap();
+    library.organize(&[0], Some("出金"), None).unwrap();
+    let snapshots: Vec<_> = fs::read_dir(&dir.0)
+        .unwrap()
+        .flatten()
+        .filter(|f| f.file_name().to_string_lossy().contains("-recovery-"))
+        .map(|f| fs::read_to_string(f.path()).unwrap())
+        .collect();
+    assert!(snapshots.contains(&original.to_owned()) && snapshots.contains(&groups.to_owned()));
+    fs::write(&path, "hi\t0\t\nhi\t1\t入金\n").unwrap();
+    assert!(Library::open_at(dir.0.clone()).is_err());
+}
+
+#[test]
 fn picker_filters_preserve_query_and_refresh_on_open() {
     use juling_engine::library::Library;
     let dir = DataDir::sample();
@@ -641,7 +663,7 @@ fn picker_filters_preserve_query_and_refresh_on_open() {
     library.organize(&[1], Some("查詢"), Some(true)).unwrap();
     let mut engine = dir.engine();
     type_keys(&mut engine, ";;");
-    assert!(engine.view().contains("★ wait"));
+    assert!(engine.view().contains("wait · ★ 稍候"));
     assert_eq!(
         key(&mut engine, ENTER).as_deref(),
         Some("請稍候，我幫您確認。")

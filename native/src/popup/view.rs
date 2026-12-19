@@ -118,6 +118,10 @@ mod tests {
 
     #[test]
     fn splits_phrase_columns_and_page() {
+        let starred = View::parse("← 全部 →\n▶ 1. wait · ★ 稍候  請稍候");
+        assert_eq!(starred.rows[0].code, "wait");
+        assert_eq!(starred.rows[0].title, "★ 稍候");
+        assert_eq!(starred.rows[0].preview, "請稍候");
         let view = View::parse("hello  2/3\n▶ 1. hi-a · 問候  您好 ↵ 很高興…");
         assert_eq!((view.head.as_str(), view.hint.as_str()), ("hello", "2/3"));
         let row = &view.rows[0];

@@ -182,8 +182,9 @@ impl Library {
             &self.dir,
             (&self.raw, &self.raw),
             (&self.group_raw, &encoded, &encoded),
-            false,
+            self.backup_needed,
         )?;
+        self.backup_needed = false;
         self.groups = groups;
         Ok(())
     }
