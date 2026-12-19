@@ -310,7 +310,7 @@ impl App {
                     send(hwnd, EM_SETLIMITTEXT, 0, 0);
                 }
                 if id == SEARCH {
-                    let old = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, cue_proc as *const () as isize);
+                    let old = replace_long(hwnd, GWLP_WNDPROC, cue_proc as *const () as isize);
                     EDIT_PROC.store(old, Ordering::Relaxed);
                 }
             }
@@ -1512,7 +1512,7 @@ impl App {
                 }
                 WM_DESTROY => PostQuitMessage(0),
                 WM_NCDESTROY => {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    replace_long(hwnd, GWLP_USERDATA, 0);
                     self.ready.set(false);
                     self.hwnd.set(HWND::default());
                 }
@@ -1537,7 +1537,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     unsafe {
         if msg == WM_NCCREATE {
             let create = &*(l.0 as *const CREATESTRUCTW);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
+            replace_long(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
             (*(create.lpCreateParams as *const App)).hwnd.set(hwnd);
         }
         match (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const App).as_ref() {
@@ -1583,6 +1583,12 @@ extern "system" fn cue_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         }
         result
     }
+}
+
+/// 32 位元版的 `SetWindowLongPtrW` 收發 i32，64 位元版是 isize。
+#[allow(clippy::unnecessary_cast)]
+fn replace_long(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, value: isize) -> isize {
+    unsafe { SetWindowLongPtrW(hwnd, index, value as _) as isize }
 }
 
 fn send(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
