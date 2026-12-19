@@ -13,12 +13,16 @@ pub use storage::{
     read_auto_select, read_full_width, read_mode, save_auto_select, save_full_width, save_mode,
 };
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use candidates::Move;
 use composition::{Candidates, Composition};
 use keys::*;
 use phrases::Picker;
+
+const MIXED_INPUT_FILE: &str = "mixed-input.txt";
+const PREDICTION_FILE: &str = "prediction.txt";
+type Prediction = (&'static str, Vec<[u8; 2]>);
 
 enum Action {
     Toggle,
@@ -29,6 +33,9 @@ enum Action {
     Backspace,
     Commit,
     OpenCandidates,
+    OpenPredictions,
+    SwitchEnglish,
+    InsertAscii(u8),
     Choose(Option<usize>),
     MoveChoice(Move),
     MoveComposition(bool),
@@ -53,8 +60,14 @@ pub struct Engine {
     dir: PathBuf,
     simplified: bool,
     full_width: bool,
+    mixed_input: bool,
+    prediction: bool,
+    english_segment: bool,
     composition: Composition,
     candidates: Option<Candidates>,
+    predictions: Vec<Prediction>,
+    prediction_cursor: usize,
+    prediction_dismissed: bool,
     phrases: Option<Picker>,
     notice: Option<String>,
 }
@@ -75,12 +88,20 @@ impl Engine {
         });
         let mut composition = Composition::default();
         composition.auto_select = auto_select;
+        let mixed_input = load_switch(&dir, MIXED_INPUT_FILE, "混打", &mut notice);
+        let prediction = load_switch(&dir, PREDICTION_FILE, "預測", &mut notice);
         Self {
             dir,
             simplified,
             full_width,
+            mixed_input,
+            prediction,
+            english_segment: false,
             composition,
             candidates: None,
+            predictions: Vec::new(),
+            prediction_cursor: 0,
+            prediction_dismissed: false,
             phrases: None,
             notice,
         }
@@ -97,6 +118,22 @@ impl Engine {
     pub fn press(&mut self, vk: u16, shift: bool, ctrl: bool) -> Option<String> {
         let action = self.action(vk, shift, ctrl)?;
         self.notice = None;
+        if !matches!(
+            action,
+            Action::Escape | Action::OpenPredictions | Action::Toggle | Action::Width
+        ) {
+            self.prediction_dismissed = false;
+        }
+        if !matches!(
+            action,
+            Action::Choose(_)
+                | Action::MoveChoice(_)
+                | Action::Escape
+                | Action::Toggle
+                | Action::Width
+        ) {
+            self.predictions.clear();
+        }
         match action {
             Action::Toggle => self.toggle(),
             Action::Width => self.toggle_width(),
@@ -108,7 +145,10 @@ impl Engine {
                 }
             }
             Action::Escape => {
-                if self.candidates.take().is_none() {
+                if !self.predictions.is_empty() {
+                    self.predictions.clear();
+                    self.prediction_dismissed = true;
+                } else if self.candidates.take().is_none() {
                     self.composition.pending.clear();
                 }
             }
@@ -121,18 +161,41 @@ impl Engine {
                 } else {
                     self.candidates = None;
                     self.composition.backspace();
+                    if self.composition.is_empty() {
+                        self.english_segment = false;
+                    }
                 }
             }
             Action::Commit => return Some(self.commit(None)),
             Action::Punctuation(text) => return Some(self.commit(Some(text))),
             Action::OpenCandidates => self.candidates = Some(self.composition.candidates()),
+            Action::OpenPredictions => {
+                self.predictions = self.available_predictions();
+                self.prediction_cursor = 0;
+            }
+            Action::SwitchEnglish => {
+                self.composition.finish_before_ascii();
+                self.english_segment = !self.english_segment;
+            }
+            Action::InsertAscii(key) => {
+                self.composition.finish_before_ascii();
+                self.composition.insert_ascii(key);
+            }
             Action::Choose(number) => {
                 if let Some(picker) = &self.phrases {
                     let text = picker.choose(number, self.simplified)?;
                     self.phrases = None;
                     return Some(text);
                 }
-                if let Some(choices) = &self.candidates {
+                if !self.predictions.is_empty() {
+                    let index = number.map_or(self.prediction_cursor, |index| {
+                        candidates::page_start(self.prediction_cursor) + index
+                    });
+                    if let Some((text, keys)) = self.predictions.get(index) {
+                        self.composition.adopt_prediction(text, keys);
+                        self.predictions.clear();
+                    }
+                } else if let Some(choices) = &self.candidates {
                     if self.composition.choose(choices, number) {
                         self.candidates = None;
                     }
@@ -141,6 +204,12 @@ impl Engine {
             Action::MoveChoice(direction) => {
                 if let Some(picker) = &mut self.phrases {
                     picker.move_cursor(direction);
+                } else if !self.predictions.is_empty() {
+                    candidates::move_cursor(
+                        &mut self.prediction_cursor,
+                        self.predictions.len(),
+                        direction,
+                    );
                 } else if let Some(choices) = &mut self.candidates {
                     candidates::move_cursor(&mut choices.cursor, choices.words.len(), direction);
                 }
@@ -176,6 +245,9 @@ impl Engine {
         self.composition = Composition::default();
         self.composition.auto_select = auto_select;
         self.candidates = None;
+        self.predictions.clear();
+        self.prediction_dismissed = false;
+        self.english_segment = false;
         self.phrases = None;
         self.notice = None;
     }
@@ -189,6 +261,8 @@ impl Engine {
         let mut view = self.composition.display();
         if let Some(choices) = &self.candidates {
             candidates::append_page(&mut view, &choices.words, choices.cursor, |word| word.text);
+        } else if !self.predictions.is_empty() {
+            self.append_predictions(&mut view);
         }
         self.append_notice(&mut view);
         view
@@ -212,12 +286,22 @@ impl Engine {
         let mut popup = String::new();
         if let Some(choices) = &self.candidates {
             candidates::append_page(&mut popup, &choices.words, choices.cursor, |word| word.text);
-            if !popup.is_empty() {
-                popup.remove(0);
-            }
+        } else if !self.predictions.is_empty() {
+            self.append_predictions(&mut popup);
+        } else if let Some((text, _)) = self.available_predictions().first() {
+            popup = format!("⇥ {text}");
+        }
+        if popup.starts_with('\n') {
+            popup.remove(0);
         }
         self.append_notice(&mut popup);
         popup
+    }
+
+    fn append_predictions(&self, view: &mut String) {
+        candidates::append_page(view, &self.predictions, self.prediction_cursor, |item| {
+            item.0
+        });
     }
 
     pub fn simplified(&self) -> bool {
@@ -225,6 +309,14 @@ impl Engine {
     }
 
     pub fn refresh_mode(&mut self) {
+        self.mixed_input = load_switch(&self.dir, MIXED_INPUT_FILE, "混打", &mut self.notice);
+        self.prediction = load_switch(&self.dir, PREDICTION_FILE, "預測", &mut self.notice);
+        if !self.mixed_input {
+            self.english_segment = false;
+        }
+        if !self.prediction {
+            self.predictions.clear();
+        }
         match read_full_width(&self.dir) {
             Ok(value) => self.full_width = value,
             Err(_) => self.notice = Some("無法讀取標點設定".into()),
@@ -237,6 +329,53 @@ impl Engine {
             Ok(mode) => self.simplified = mode,
             Err(_) => self.notice = Some("無法讀取句翎簡繁設定".into()),
         }
+    }
+
+    pub fn mixed_input(&self) -> bool {
+        self.mixed_input
+    }
+
+    pub fn english_segment(&self) -> bool {
+        self.english_segment
+    }
+
+    pub fn toggle_mixed_input(&mut self) {
+        if self.save_switch(MIXED_INPUT_FILE, !self.mixed_input, "混打") {
+            self.mixed_input = !self.mixed_input;
+            self.english_segment = false;
+        }
+    }
+
+    pub fn prediction(&self) -> bool {
+        self.prediction
+    }
+
+    pub fn toggle_prediction(&mut self) {
+        if self.save_switch(PREDICTION_FILE, !self.prediction, "預測") {
+            self.prediction = !self.prediction;
+            self.predictions.clear();
+            self.prediction_dismissed = false;
+        }
+    }
+
+    fn save_switch(&mut self, file: &str, value: bool, label: &str) -> bool {
+        if storage::save_switch(&self.dir, file, value).is_ok() {
+            self.notice = None;
+            true
+        } else {
+            self.notice = Some(format!("無法儲存{label}設定"));
+            false
+        }
+    }
+
+    fn available_predictions(&self) -> Vec<Prediction> {
+        if !self.prediction || self.prediction_dismissed || self.english_segment {
+            return Vec::new();
+        }
+        let Some((prefix, pending)) = self.composition.prediction_context() else {
+            return Vec::new();
+        };
+        dictionary::predict(&prefix, &pending)
     }
 
     pub fn full_width(&self) -> bool {
@@ -372,6 +511,39 @@ impl Engine {
                 }),
             };
         }
+        if !self.predictions.is_empty() {
+            if vk == ENTER {
+                return Some(Action::Choose(None));
+            }
+            if let Some(number) = candidate_number(vk, shift) {
+                return Some(Action::Choose(Some(number)));
+            }
+            if let Some(direction) = movement(vk) {
+                return Some(Action::MoveChoice(direction));
+            }
+        }
+        if vk == 0x10 && !shift && self.mixed_input && active {
+            return Some(Action::SwitchEnglish);
+        }
+        if vk == TAB
+            && !shift
+            && self.predictions.is_empty()
+            && !self.available_predictions().is_empty()
+        {
+            return Some(Action::OpenPredictions);
+        }
+        if self.english_segment {
+            if let Some(key) = ascii.or_else(|| {
+                (0x60..=0x69)
+                    .contains(&vk)
+                    .then(|| b'0' + (vk - 0x60) as u8)
+            }) {
+                return Some(Action::InsertAscii(key));
+            }
+        }
+        if self.mixed_input && shift && ascii.is_some_and(|key| key.is_ascii_uppercase()) {
+            return ascii.map(Action::InsertAscii);
+        }
         match vk {
             BACKSPACE if active => return Some(Action::Backspace),
             ENTER if active => return Some(Action::Commit),
@@ -399,4 +571,11 @@ impl Engine {
         }
         punctuation(key, false, self.full_width).map(Action::Punctuation)
     }
+}
+
+fn load_switch(dir: &Path, file: &str, label: &str, notice: &mut Option<String>) -> bool {
+    storage::read_switch(dir, file).unwrap_or_else(|_| {
+        *notice = Some(format!("無法讀取{label}設定"));
+        true
+    })
 }
