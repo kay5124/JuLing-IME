@@ -42,20 +42,31 @@ try {
         Invoke-FileInstall
         $dir = Join-Path $sandbox "versions\$Version-$slot"
         $shell = New-Object -ComObject WScript.Shell
-        $links = @(Get-ChildItem -LiteralPath "$sandbox\menu" -Filter '*.lnk' | ForEach-Object {
-            $shell.CreateShortcut($_.FullName)
-        })
-        if ($links.Count -ne 2 -or @($links | Where-Object Arguments -eq '--settings').Count -ne 1) {
-            throw 'Expected separate settings and library shortcuts'
+        $files = @(Get-ChildItem -LiteralPath "$sandbox\menu" -Filter '*.lnk' -File -Force)
+        if ($files.Count -ne 2) { throw "Expected two shortcuts, got $($files.Count) at install $slot" }
+        $links = foreach ($file in $files) {
+            if (!$scriptText.Contains(('{#MenuDir}\' + $file.BaseName + '"'))) {
+                throw "Unexpected shortcut name: $($file.Name)"
+            }
+            $probe = Join-Path $sandbox ("inspect-" + [guid]::NewGuid().ToString('N') + ".lnk")
+            [IO.File]::Copy($file.FullName, $probe)
+            $shell.CreateShortcut($probe)
+        }
+        if (@($links | Where-Object { $_.Arguments -eq '--settings' }).Count -ne 1 -or
+            @($links | Where-Object { !$_.Arguments }).Count -ne 1) {
+            throw "Unexpected shortcut arguments at install $slot [$($links.Arguments -join ',')]"
         }
         foreach ($link in $links) {
             if ($link.TargetPath -ne "$dir\JuLingEditor-$Version.exe" -or
                 $link.IconLocation.Split(',')[0] -ne "$dir\JuLing.ico") { throw 'Stale shortcut target or icon' }
         }
         foreach ($file in "JuLing64-$Version.dll", "JuLing32-$Version.dll", "JuLingEditor-$Version.exe",
-                          "JuLingUpdate-$Version.exe", 'juling-enable.exe', 'JuLing.ico', 'traC.ico', 'simC.ico', 'eng.ico') {
+                          "JuLingEngine-$Version.exe", "JuLingUpdate-$Version.exe", 'juling-enable.exe', 'JuLing.ico', 'traC.ico', 'simC.ico', 'eng.ico') {
             Lock-InstalledFile (Join-Path $dir $file)
         }
+        $expectedWorker = Get-FileHash "$target\x86_64-pc-windows-msvc\release\juling-engine.exe"
+        $actualWorker = Get-FileHash "$dir\JuLingEngine-$Version.exe"
+        if ($actualWorker.Hash -ne $expectedWorker.Hash) { throw 'Invalid engine payload' }
         foreach ($arch in 'x86_64', 'i686') {
             $bits = if ($arch -eq 'x86_64') { '64' } else { '32' }
             $expected = Get-FileHash "$target\$arch-pc-windows-msvc\release\juling_tip.dll"

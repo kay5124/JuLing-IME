@@ -1,4 +1,5 @@
 use super::*;
+use crate::bridge::Runtime;
 use crate::{
     edit::{self, Target},
     menu::Menu,
@@ -14,7 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 
 pub struct State {
     secure: Cell<bool>,
-    pub engine: RefCell<Engine>,
+    pub(crate) engine: RefCell<Runtime>,
     pub english: Cell<bool>,
     pub popup: Popup,
     pub origin: RefCell<Option<Target>>,
@@ -59,47 +60,24 @@ impl State {
         self.update_icon();
     }
 
+    fn change(&self, toggle: fn(&mut Engine)) {
+        let Ok(mut engine) = self.engine.try_borrow_mut() else {
+            return;
+        };
+        engine.change(toggle);
+        let _ = engine.show(&self.popup, None);
+        drop(engine);
+        self.update_icon();
+    }
+
     pub fn toggle_width(&self) {
-        let Ok(mut engine) = self.engine.try_borrow_mut() else {
-            return;
-        };
-        engine.toggle_width();
-        let view = engine.view();
-        let width = engine.width_label();
-        drop(engine);
-        self.update_icon();
-        if !view.is_empty() {
-            self.popup.show_input(&view, None, width);
-        }
+        self.change(Engine::toggle_width);
     }
-
     pub fn toggle(&self) {
-        let Ok(mut engine) = self.engine.try_borrow_mut() else {
-            return;
-        };
-        engine.toggle();
-        let view = engine.view();
-        let width = engine.width_label();
-        drop(engine);
-        self.update_icon();
-        if !view.is_empty() {
-            self.popup.show_input(&view, None, width)
-        }
+        self.change(Engine::toggle);
     }
-
     pub fn toggle_auto_select(&self) {
-        let Ok(mut engine) = self.engine.try_borrow_mut() else {
-            return;
-        };
-        engine.toggle_auto_select();
-        let view = engine.view();
-        let width = engine.width_label();
-        drop(engine);
-        if view.is_empty() {
-            self.popup.hide();
-        } else {
-            self.popup.show_input(&view, None, width);
-        }
+        self.change(Engine::toggle_auto_select);
     }
 
     fn tool_path(&self, name: &str) -> Option<std::path::PathBuf> {
@@ -121,7 +99,8 @@ impl State {
     }
 
     pub fn settings(&self) {
-        self.launch("JuLingEditor", &["--settings", env!("CARGO_PKG_VERSION")]);
+        let version = self.engine.borrow().version().to_owned();
+        self.launch("JuLingEditor", &["--settings", &version]);
     }
 
     pub fn check_update(&self) {
@@ -165,7 +144,7 @@ impl Tip {
             _life: Lifetime::new(),
             state: Rc::new(State {
                 secure: Cell::default(),
-                engine: RefCell::new(Engine::new(dir)),
+                engine: RefCell::new(Runtime::new(dir)),
                 english: Cell::new(false),
                 popup: Popup::default(),
                 origin: RefCell::default(),
@@ -216,6 +195,9 @@ impl ITfTextInputProcessor_Impl for Tip_Impl {
     }
     fn Deactivate(&self) -> Result<()> {
         self.cancel();
+        if let Ok(mut engine) = self.state.engine.try_borrow_mut() {
+            engine.disconnect();
+        }
         self.state.secure.set(false);
         let Some(tm) = self.state.manager.take() else {
             return Ok(());
@@ -462,6 +444,55 @@ impl ITfThreadMgrEventSink_Impl for Tip_Impl {
         self.cancel();
         Ok(())
     }
+}
+
+#[test]
+fn right_click_opens_a_native_menu_on_a_private_desktop() {
+    use std::sync::atomic::AtomicBool;
+    use windows::Win32::{
+        System::{StationsAndDesktops::*, Threading::GetCurrentThreadId},
+        UI::WindowsAndMessaging::*,
+    };
+    static SEEN: AtomicBool = AtomicBool::new(false);
+    unsafe extern "system" fn dismiss(_: HWND, _: u32, timer: usize, _: u32) {
+        let mut data = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let _ = KillTimer(None, timer);
+        if GetGUIThreadInfo(GetCurrentThreadId(), &mut data).is_ok() {
+            SEEN.store(data.flags.contains(GUI_POPUPMENUMODE), Ordering::Relaxed);
+        }
+        let _ = EndMenu();
+    }
+    let handle = std::thread::spawn(|| unsafe {
+        let name = HSTRING::from(format!("JuLingMenuTest-{}", std::process::id()));
+        let desk = CreateDesktopW(
+            &name,
+            None,
+            None,
+            DESKTOP_CONTROL_FLAGS(0),
+            0x10000000,
+            None,
+        )
+        .unwrap();
+        SetThreadDesktop(desk).unwrap();
+        let tip = Tip::new();
+        let button: ITfLangBarItemButton = Menu::new(tip.state.clone()).into();
+        let timer = SetTimer(None, 0, 120, Some(dismiss));
+        assert_ne!(timer, 0);
+        button
+            .OnClick(TF_LBI_CLK_RIGHT, POINT { x: 160, y: 320 }, std::ptr::null())
+            .unwrap();
+        let _ = KillTimer(None, timer);
+        desk.0 as usize
+    })
+    .join()
+    .unwrap();
+    unsafe {
+        CloseDesktop(HDESK(handle as _)).unwrap();
+    }
+    assert!(SEEN.load(Ordering::Relaxed));
 }
 
 #[test]

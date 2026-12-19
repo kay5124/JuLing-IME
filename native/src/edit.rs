@@ -200,6 +200,16 @@ impl Edit {
                 return Err(TF_E_DISCONNECTED.into());
             }
         }
+        if previous.is_none() && self.state.queue.borrow().is_empty() {
+            self.state
+                .engine
+                .try_borrow_mut()
+                .map_err(|_| E_UNEXPECTED)?
+                .prepare();
+            if self.epoch != self.state.epoch.get() || !self.target.current(&self.state) {
+                return Err(TF_E_DISCONNECTED.into());
+            }
+        }
         let mut engine = self
             .state
             .engine
@@ -209,15 +219,14 @@ impl Edit {
             if !engine.can_switch_language() {
                 return Ok(());
             }
-            engine.press(13, false, false)
+            engine.commit_for_shift()?
         } else {
             if !engine.wants(key.vk, key.shift, key.ctrl) {
                 return Ok(());
             }
-            engine.press(key.vk, key.shift, key.ctrl)
+            engine.press(key.vk, key.shift, key.ctrl)?
         };
-        let view = engine.view();
-        let width = engine.width_label();
+        let active = engine.active();
         drop(engine);
         if self.epoch != self.state.epoch.get() || !self.target.current(&self.state) {
             return Err(TF_E_DISCONNECTED.into());
@@ -230,13 +239,20 @@ impl Edit {
         if key.shift_key() {
             self.state.change_language();
         }
-        if !view.is_empty() {
+        if active {
             let pos = caret(ctx, ec, &range);
+            if self.epoch != self.state.epoch.get() || !self.target.current(&self.state) {
+                return Err(TF_E_DISCONNECTED.into());
+            }
             self.state.origin.replace(Some(Target {
                 range: Some(range),
                 ..self.target.clone()
             }));
-            self.state.popup.show_input(&view, pos, width);
+            self.state
+                .engine
+                .try_borrow_mut()
+                .map_err(|_| E_UNEXPECTED)?
+                .show(&self.state.popup, pos)?;
         } else {
             self.state.origin.take();
             self.state.popup.hide();

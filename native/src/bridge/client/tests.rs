@@ -1,0 +1,173 @@
+use super::*;
+use windows::Win32::System::StationsAndDesktops::*;
+
+struct Desktop(HDESK);
+impl Desktop {
+    fn new() -> Self {
+        Self(unsafe {
+            CreateDesktopW(
+                &channel::desktop_name(),
+                None,
+                None,
+                DESKTOP_CONTROL_FLAGS(0),
+                0x10000000,
+                None,
+            )
+            .unwrap()
+        })
+    }
+
+    fn has_candidate(&self, pid: u32) -> bool {
+        unsafe extern "system" fn inspect(hwnd: HWND, data: LPARAM) -> BOOL {
+            let state = &mut *(data.0 as *mut (u32, bool));
+            let mut owner = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut owner));
+            if owner == state.0
+                && IsWindowVisible(hwnd).as_bool()
+                && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0 != 0
+            {
+                state.1 = true;
+            }
+            true.into()
+        }
+        let mut state = (pid, false);
+        unsafe {
+            let _ = EnumDesktopWindows(
+                Some(self.0),
+                Some(inspect),
+                LPARAM((&mut state as *mut _) as isize),
+            );
+        }
+        state.1
+    }
+}
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseDesktop(self.0);
+        }
+    }
+}
+
+#[test]
+fn protocol_key_mask_and_size_are_fixed_across_architectures() {
+    let mut p = Packet::new();
+    assert!(!p.wants(1024));
+    p.keys[127] = 128;
+    assert!(p.wants(1023));
+    assert_eq!(size_of::<Packet>(), 172);
+    assert_eq!(MAX_TEXT, 4194304);
+}
+
+#[test]
+#[ignore = "runs real child processes in an isolated Windows profile during packaging"]
+fn upgrade_without_restarting_host() {
+    let desktop = Desktop::new();
+    let root = PathBuf::from(std::env::var_os("JULING_SANDBOX").unwrap());
+    assert!(root.is_absolute());
+    assert_eq!(
+        root.parent().unwrap().canonicalize().unwrap(),
+        std::env::temp_dir().canonicalize().unwrap()
+    );
+    assert!(root
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("juling-upgrade-"));
+    assert_eq!(
+        Some(root.clone().into_os_string()),
+        std::env::var_os("APPDATA")
+    );
+    let dir = juling_engine::library::user_dir().unwrap();
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("phrases.txt"), "hi|測試|第一行\\n第二行").unwrap();
+    let current = PathBuf::from(std::env::var_os("JULING_WORKER").unwrap());
+    let next = current.with_file_name("examples").join("next_engine.exe");
+    let mut rt = Runtime::new(dir.clone());
+    let pid = |r: &Runtime| unsafe { GetProcessId(r.remote.as_ref().unwrap().process.0) };
+    let press = |r: &mut Runtime, v: u16| {
+        assert!(r.wants(v, false, false), "vk={v}");
+        r.press(v, false, false).unwrap()
+    };
+    rt.switch(&current, BUILD);
+    let first = pid(&rt);
+    assert_ne!(first, 0);
+    assert!(rt.press(53, false, false).unwrap().is_none());
+    assert!(rt.active());
+    let popup = Popup::default();
+    rt.show(&popup, Some(POINT { x: 20, y: 20 })).unwrap();
+    assert!(desktop.has_candidate(first));
+    rt.switch(&next, "1.0.99");
+    assert_eq!(first, pid(&rt));
+    for v in [74, 191, 32, 69, 74, 73, 54] {
+        assert_eq!(press(&mut rt, v), None);
+    }
+    assert_eq!(press(&mut rt, 13).as_deref(), Some("中國"));
+    assert!(!desktop.has_candidate(first));
+    assert!(!rt.active());
+    rt.switch(&current, "1.0.99");
+    assert_eq!(
+        first,
+        pid(&rt),
+        "wrong handshake must preserve working engine"
+    );
+    rt.switch(&next, "1.0.99");
+    let second = pid(&rt);
+    let worker = rt.remote.as_ref().unwrap();
+    assert!(worker
+        .pipe
+        .receive(worker.last.seq.wrapping_add(1))
+        .is_err());
+    assert_ne!(first, second);
+    assert_eq!(rt.version(), "1.0.99");
+    rt.switch(&current, BUILD);
+    assert_eq!(pid(&rt), second);
+    rt.change(Engine::toggle_width);
+    assert!(rt.full_width());
+    rt.change(Engine::toggle);
+    assert!(rt.simplified());
+    for v in [53, 74, 191, 32, 69, 74, 73, 54] {
+        press(&mut rt, v);
+    }
+    assert_eq!(press(&mut rt, 13).as_deref(), Some("中国"));
+    for v in [186, 186, 72, 73] {
+        press(&mut rt, v);
+    }
+    assert_eq!(press(&mut rt, 13).as_deref(), Some("第一行\n第二行"));
+    std::fs::write(dir.join("phrases.txt"), "").unwrap();
+    assert!(rt.press(186, false, true).unwrap().is_none());
+    assert!(rt.active() && rt.can_switch_language());
+    assert!(rt.commit_for_shift().unwrap().is_none());
+    assert!(!rt.active());
+    assert_eq!(pid(&rt), second);
+    press(&mut rt, 53);
+    rt.show(&popup, Some(POINT { x: 20, y: 20 })).unwrap();
+    assert!(desktop.has_candidate(second));
+    rt.clear();
+    assert!(!desktop.has_candidate(second));
+    assert!(!rt.active());
+    press(&mut rt, 53);
+    unsafe {
+        TerminateProcess(rt.remote.as_ref().unwrap().process.0, 1).unwrap();
+    }
+    assert!(rt.press(74, false, false).is_err());
+    assert!(rt.remote.is_none() && !rt.active());
+    for v in [53, 74, 191, 32, 69, 74, 73, 54] {
+        press(&mut rt, v);
+    }
+    assert_eq!(press(&mut rt, 13).as_deref(), Some("中国"));
+    println!(
+        "{}-bit host {} kept alive, worker {first} -> {second}, commit and fallback OK",
+        usize::BITS,
+        std::process::id()
+    );
+    drop(rt);
+    for name in ["phrases.txt", "width.txt", "mode.txt"] {
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::remove_dir(root.join("PIME")).unwrap();
+    std::fs::remove_dir(root).unwrap();
+}

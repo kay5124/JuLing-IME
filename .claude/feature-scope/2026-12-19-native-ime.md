@@ -1,9 +1,16 @@
 # Windows 原生句翎注音與安裝 EXE
 
 分支：wt/win-ime
-可寫路徑：native/,installer/,.claude/feature-scope/,.claude/land-check,.gitattributes,.gitignore,.gitmodules,README.md,assets/icon.svg,package.json,scripts/,src/,tests/,vendor/McBopomofoWeb
+可寫路徑：native/,installer/,.claude/feature-scope/,.claude/land-check,.github/workflows/,.gitattributes,.gitignore,.gitmodules,README.md,assets/icon.svg,package.json,scripts/,src/,tests/,vendor/McBopomofoWeb
 
 ## 需求與驗收
+### v0.6.0 引擎更新及工作列選單
+- [x] GitHub Actions 驗收 Windows、產出並留存 EXE。僅在授權後，以本機不可匯出金鑰簽署已通過的相同提交產物，再由獨立發布工作核對 SHA、受信任分支、版本與簽章，發布正式版。一般測試與外來 PR 不提供寫入權限。
+- 預審採納：先通過受保護欄位檢查才啟動或送鍵。限繼承清單，父程序僅同步權限，跨架構定寬資料，序號與逾時失效，無待處理鍵才換版，撤銷時終止工作程序。
+- [x] 原生 TSF 保留焦點、密碼欄保護、插字和內建備援引擎。以獨立 Rust 背景程序執行輸入、詞庫、選字、話術、候選窗。每個服務獨立匿名共用記憶體與事件，只繼承指定控制代碼，不傳字串到命令列、不寫輸入紀錄、無網路。
+- [x] Windows 安裝路徑只讀既有 HKLM，檔名 JuLingEngine-版本.exe。版本與協定 v1 握手完成才能交接。僅於無組字、選字或話術時切換。失焦清空；無法啟動走本機備援。異常不重送、限時等待、父程序結束時釋放。驗證舊程序存活時的交接與故障。
+- [x] 右鍵使用 Windows TSF 工作列輸入模式圖示及現有選單命令，顯示目前簡繁、全半形及引擎版本。既有設定位置不變，開始功能表繼續可用。
+- [x] 整合 x86/x64、版本檢查、診斷、安裝與解除、README。v0.5.0 及更早版本首次過渡需重開載入舊元件的軟體，底層介面變動亦同。發布 v0.6.0 並驗證更新。
 ### v0.5.0 句翎設定與檢查更新
 - [x] 舊話術檔混有錯行或重複代碼時，僅第一筆有效代碼可用。編輯器標示待修正，自動建議新代碼，首次寫入前備份完整原始檔，未修正內容不得意外啟用。
 - [x] 全半形只作用於中文標點，預設半形。選單、一般頁、Shift + 空白鍵共用個人 width.txt，在啟用或取得焦點時讀回，畫面標出目前狀態。Model 增加 full_width: bool 與 save_full_width: fn(bool) -> Result<(), String>。

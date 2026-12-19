@@ -8,7 +8,9 @@ use windows::{
     Win32::{Foundation::*, System::Com::*, UI::TextServices::*},
 };
 
+mod bridge;
 mod edit;
+pub use bridge::serve;
 mod installed;
 mod menu;
 mod popup;

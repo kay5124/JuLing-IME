@@ -170,7 +170,7 @@ impl Task {
             }
             Self::Library => "把常用的回覆存起來。打字時連按兩次分號 ;; 就能叫出來。",
             Self::Diagnose => {
-                "更新後，已經開著的程式會繼續用舊版，關掉再打開就會換新。這裡只會列出來，不會關閉任何程式。"
+                "這裡會列出仍載入舊元件的程式。從 0.6.0 起，相容的引擎更新可在下一句生效。"
             }
             Self::Update => "檢查時會連上網路。有新版本會先問你，才開始安裝。",
         }
@@ -594,7 +594,7 @@ impl App {
         let version = &self.model.version;
         let source = match self.source.borrow().as_deref() {
             Some(old) if page == Page::About && old != version => format!(
-                "你剛才打字的程式還在用 {old}。先存好工作，把那個程式關掉再打開，就會換成 {version}。"
+                "目前引擎為 {old}。請打完這句再試，若仍未換成 {version}，請儲存工作後重開該程式。"
             ),
             _ => String::new(),
         };

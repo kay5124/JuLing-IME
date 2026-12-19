@@ -174,9 +174,16 @@ impl Bench {
                 0,
                 dp(width, dpi) + frame.cx,
                 dp(height, dpi) + frame.cy,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+                // 無螢幕的 CI 可能只有 1024×768，不讓桌面把離屏測試視窗縮小。
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSENDCHANGING,
             )
             .unwrap();
+            let mut actual = RECT::default();
+            GetClientRect(self.hwnd.get(), &mut actual).unwrap();
+            assert_eq!(
+                (actual.right, actual.bottom),
+                (dp(width, dpi), dp(height, dpi))
+            );
         }
         let palette = self.theme().palette;
         self.restyle(palette, dpi);

@@ -102,7 +102,9 @@ pub fn diagnose() -> Result<String, String> {
         return Ok("可檢查的程式中，沒有發現舊版句翎。".into());
     }
     let mut lines: Vec<_> = apps.into_iter().collect();
-    lines.push("請完整退出再開啟。系統程式可等下次登入。".into());
+    lines.push(
+        "以上是程式載入的元件版本。若已用到新版引擎，無須重開。否則請完整退出再開啟。".into(),
+    );
     Ok(lines.join("\n"))
 }
 

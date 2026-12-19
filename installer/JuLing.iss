@@ -1,4 +1,4 @@
-﻿#define Ver "0.5.0"
+﻿#define Ver "0.6.0"
 #define ClassId "{{8BF77CCA-4F46-4B48-A3AF-28A42A7DF711}"
 #define ComPath "Software\Classes\CLSID\" + ClassId
 [Setup]
@@ -51,6 +51,7 @@ ChangesAssociations=yes
 SetupLogging=no
 
 [Files]
+Source: "..\native\target\x86_64-pc-windows-msvc\release\juling-engine.exe"; DestDir: "{code:BinaryDir}"; DestName: "JuLingEngine-{#Ver}.exe"; Flags: ignoreversion uninsrestartdelete
 Source: "..\native\target\x86_64-pc-windows-msvc\release\juling-enable.exe"; DestDir: "{code:BinaryDir}"; Flags: ignoreversion uninsrestartdelete
 Source: "..\native\target\x86_64-pc-windows-msvc\release\juling-editor.exe"; DestDir: "{code:BinaryDir}"; DestName: "JuLingEditor-{#Ver}.exe"; Flags: ignoreversion uninsrestartdelete
 Source: "..\native\target\x86_64-pc-windows-msvc\release\juling-update.exe"; DestDir: "{code:BinaryDir}"; DestName: "JuLingUpdate-{#Ver}.exe"; Flags: ignoreversion uninsrestartdelete

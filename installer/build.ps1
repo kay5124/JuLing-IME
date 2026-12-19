@@ -13,6 +13,8 @@ function Invoke-JuLingCargo {
     if ($LASTEXITCODE -ne 0) { throw "cargo $args returned $LASTEXITCODE" }
 }
 Invoke-JuLingCargo test --locked --manifest-path native/Cargo.toml --workspace
+Invoke-JuLingCargo build --locked --manifest-path native/Cargo.toml --target x86_64-pc-windows-msvc --release --bin juling-engine --example next_engine
+& "$root\tests\engine-upgrade.ps1"
 Invoke-JuLingCargo build --locked --manifest-path native/Cargo.toml --target x86_64-pc-windows-msvc --release -p juling-update
 & "$PSScriptRoot\brand.ps1" -Target "$root\native\target"
 $version = (Get-Content "$root\package.json" -Encoding UTF8 -Raw | ConvertFrom-Json).version
