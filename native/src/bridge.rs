@@ -159,6 +159,7 @@ fn serve_session(pipe: Channel, parent: Handle, build: [u32; 3]) -> Result<()> {
                 }
             }
             SHOW => {
+                popup.set_horizontal(engine.horizontal());
                 let at = POINT {
                     x: request.x,
                     y: request.y,

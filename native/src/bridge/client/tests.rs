@@ -18,19 +18,26 @@ impl Desktop {
     }
 
     fn has_candidate(&self, pid: u32) -> bool {
+        self.candidate_size(pid).is_some()
+    }
+
+    fn candidate_size(&self, pid: u32) -> Option<(i32, i32)> {
         unsafe extern "system" fn inspect(hwnd: HWND, data: LPARAM) -> BOOL {
-            let state = &mut *(data.0 as *mut (u32, bool));
+            let state = &mut *(data.0 as *mut (u32, Option<(i32, i32)>));
             let mut owner = 0;
             GetWindowThreadProcessId(hwnd, Some(&mut owner));
             if owner == state.0
                 && IsWindowVisible(hwnd).as_bool()
                 && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0 != 0
             {
-                state.1 = true;
+                let mut rect = RECT::default();
+                if GetWindowRect(hwnd, &mut rect).is_ok() {
+                    state.1 = Some((rect.right - rect.left, rect.bottom - rect.top));
+                }
             }
             true.into()
         }
-        let mut state = (pid, false);
+        let mut state: (u32, Option<(i32, i32)>) = (pid, None);
         unsafe {
             let _ = EnumDesktopWindows(
                 Some(self.0),
@@ -156,7 +163,7 @@ fn upgrade_without_restarting_host() {
     }
     assert_eq!(rt.preedit().unwrap().text, "中國");
     rt.show(&popup, Some(POINT { x: 20, y: 20 }), true).unwrap();
-    assert!(!desktop.has_candidate(first));
+    assert!(desktop.has_candidate(first), "complete phrase predictions");
     press(&mut rt, 16);
     assert!(rt.english_segment());
     press(&mut rt, 65);
@@ -178,6 +185,27 @@ fn upgrade_without_restarting_host() {
     assert!(rt.preedit().is_none());
     assert!(!desktop.has_candidate(first));
     assert!(!rt.active());
+    for vk in [83, 85, 51, 67, 76, 51] {
+        assert_eq!(press(&mut rt, vk), None);
+    }
+    assert_eq!(rt.preedit().unwrap().text, "你好");
+    let size = |rt: &mut Runtime| {
+        rt.show(&popup, Some(POINT { x: 20, y: 20 }), true).unwrap();
+        desktop.candidate_size(first).unwrap()
+    };
+    let vertical = size(&mut rt);
+    rt.change(Engine::toggle_horizontal);
+    let horizontal = size(&mut rt);
+    println!("你好 vertical {vertical:?}, horizontal {horizontal:?}");
+    assert!(horizontal.0 > vertical.0 && horizontal.1 < vertical.1);
+    juling_engine::save_horizontal(&dir, false).unwrap();
+    rt.refresh_mode();
+    assert_eq!(size(&mut rt), vertical);
+    assert_eq!(press(&mut rt, 9), None);
+    assert_eq!(press(&mut rt, 13), None);
+    let adopted = rt.preedit().unwrap().text;
+    assert_ne!(adopted, "你好");
+    assert_eq!(press(&mut rt, 13), Some(adopted));
     rt.switch(&current, "1.0.99");
     assert_eq!(
         first,
@@ -236,7 +264,7 @@ fn upgrade_without_restarting_host() {
         std::process::id()
     );
     drop(rt);
-    for name in ["phrases.txt", "width.txt", "mode.txt"] {
+    for name in ["phrases.txt", "width.txt", "mode.txt", "horizontal.txt"] {
         std::fs::remove_file(dir.join(name)).unwrap();
     }
     std::fs::remove_dir(&dir).unwrap();

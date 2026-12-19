@@ -246,6 +246,7 @@ impl Runtime {
     }
 
     pub fn show(&mut self, popup: &Popup, at: Option<POINT>, inline: bool) -> Result<()> {
+        popup.set_horizontal(self.horizontal());
         if !self.active() {
             popup.hide();
         } else if self.remote.is_some() {
