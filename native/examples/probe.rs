@@ -58,6 +58,25 @@ fn main() -> Result<()> {
                 document.Push(&ctx)?;
                 assert!(keys.OnTestKeyDown(&ctx, WPARAM(0xba), LPARAM(0))?.as_bool());
                 assert!(!keys.OnTestKeyDown(&ctx, WPARAM(13), LPARAM(0))?.as_bool());
+                let chinese = || keys.OnTestKeyDown(&ctx, WPARAM(0x41), LPARAM(0));
+                for shift in [WPARAM(16), WPARAM(160), WPARAM(161)] {
+                    assert!(keys.OnTestKeyDown(&ctx, shift, LPARAM(0))?.as_bool());
+                    assert!(keys.OnKeyDown(&ctx, shift, LPARAM(0))?.as_bool());
+                    assert!(keys.OnTestKeyUp(&ctx, shift, LPARAM(0))?.as_bool());
+                    assert!(keys.OnKeyUp(&ctx, shift, LPARAM(0))?.as_bool());
+                    assert!(!keys.OnKeyUp(&ctx, shift, LPARAM(0))?.as_bool());
+                    assert!(!chinese()?.as_bool());
+                    assert!(keys.OnKeyDown(&ctx, shift, LPARAM(0))?.as_bool());
+                    assert!(keys.OnKeyUp(&ctx, shift, LPARAM(0))?.as_bool());
+                    assert!(chinese()?.as_bool());
+                    assert!(keys.OnKeyDown(&ctx, shift, LPARAM(0))?.as_bool());
+                    assert!(!keys.OnTestKeyDown(&ctx, WPARAM(17), LPARAM(0))?.as_bool());
+                    assert!(!keys.OnTestKeyUp(&ctx, shift, LPARAM(0))?.as_bool());
+                    assert!(chinese()?.as_bool());
+                    assert!(keys.OnKeyDown(&ctx, shift, LPARAM(0))?.as_bool());
+                    keys.OnSetFocus(false)?;
+                    assert!(!keys.OnKeyUp(&ctx, shift, LPARAM(0))?.as_bool());
+                }
                 keys.OnSetFocus(false)?;
                 document.Pop(TF_POPF_ALL)?;
             }

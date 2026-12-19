@@ -49,15 +49,29 @@ unsafe fn check_enabled() -> Result<()> {
         .ok()
 }
 
-unsafe fn run(enable: bool) -> Result<()> {
+const ILOT_UNINSTALL: u32 = 1;
+const ILOT_DEFPROFILE: u32 = 2;
+
+fn operation(argument: &str) -> Option<Option<u32>> {
+    match argument {
+        "--enable" => Some(Some(ILOT_DEFPROFILE)),
+        "--remove" => Some(Some(ILOT_UNINSTALL)),
+        "--check" => Some(None),
+        _ => None,
+    }
+}
+
+unsafe fn run(operation: Option<u32>) -> Result<()> {
     desktop_user()?;
     let module = LoadLibraryExW(w!("input.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
     let address = GetProcAddress(module, s!("InstallLayoutOrTip")).ok_or(E_FAIL)?;
-    if enable {
+    if let Some(flags) = operation {
         type InstallTip = unsafe extern "system" fn(PCWSTR, u32) -> BOOL;
         let install: InstallTip = std::mem::transmute(address);
-        // Zero adds only this TIP, without clearing layouts or changing the default.
-        install(PCWSTR(HSTRING::from(tip()).as_ptr()), 0).ok()?;
+        install(PCWSTR(HSTRING::from(tip()).as_ptr()), flags).ok()?;
+        if flags == ILOT_UNINSTALL {
+            return Ok(());
+        }
     }
     CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     let result = check_enabled();
@@ -66,16 +80,22 @@ unsafe fn run(enable: bool) -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    let enable = match std::env::args().nth(1).as_deref() {
-        Some("--enable") => true,
-        Some("--check") => false,
-        _ => return ExitCode::FAILURE,
+    let Some(action) = std::env::args().nth(1).and_then(|arg| operation(&arg)) else {
+        return ExitCode::FAILURE;
     };
-    if unsafe { run(enable) }.is_ok() {
+    if unsafe { run(action) }.is_ok() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
+}
+
+#[test]
+fn only_changes_the_selected_profile() {
+    assert_eq!(operation("--enable"), Some(Some(2)));
+    assert_eq!(operation("--remove"), Some(Some(1)));
+    assert_eq!(operation("--check"), Some(None));
+    assert_eq!(operation(""), None);
 }
 
 #[test]

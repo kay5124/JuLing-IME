@@ -233,12 +233,29 @@ impl Key {
     fn toggle(self) -> bool {
         self.ctrl && self.shift && self.vk == 71
     }
-    fn shift_key(self) -> bool {
+    pub(crate) fn shift_key(self) -> bool {
         matches!(self.vk, 16 | 160 | 161)
     }
 }
 
 impl Tip_Impl {
+    fn track_shift(&self, ctx: Option<&ITfContext>, k: Key, l: LPARAM) -> bool {
+        if l.0 & (1 << 30) == 0 {
+            let ready = !k.ctrl
+                && !k.other
+                && !self.state.secure.get()
+                && !self.state.pending.get()
+                && ctx.is_some_and(|c| !edit::blocked(c))
+                && self
+                    .state
+                    .engine
+                    .try_borrow()
+                    .is_ok_and(|engine| engine.can_switch_language());
+            self.shift.set(ready);
+        }
+        self.shift.get()
+    }
+
     fn cancel(&self) {
         self.shift.set(false);
         self.swallow_up.set(None);
@@ -280,15 +297,7 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
     fn OnTestKeyDown(&self, ctx: Ref<ITfContext>, w: WPARAM, l: LPARAM) -> Result<BOOL> {
         let k = Key::read(w);
         if k.shift_key() {
-            if l.0 & (1 << 30) == 0 {
-                self.shift.set(
-                    !k.ctrl
-                        && !k.other
-                        && !self.state.secure.get()
-                        && self.state.origin.borrow().is_none(),
-                );
-            }
-            return Ok(false.into());
+            return Ok(self.track_shift(ctx.as_ref(), k, l).into());
         }
         self.shift.set(false);
         let Some(ctx) = ctx.as_ref() else {
@@ -311,8 +320,12 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
         Ok(wants.into())
     }
     fn OnKeyDown(&self, ctx: Ref<ITfContext>, w: WPARAM, l: LPARAM) -> Result<BOOL> {
-        let ctx = ctx.ok()?;
         let k = Key::read(w);
+        if k.shift_key() {
+            return Ok(self.track_shift(ctx.as_ref(), k, l).into());
+        }
+        self.shift.set(false);
+        let ctx = ctx.ok()?;
         if self
             .state
             .origin
@@ -360,12 +373,29 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
             || self.swallow_up.get() == Some(w.0 as u16))
         .into())
     }
-    fn OnKeyUp(&self, _: Ref<ITfContext>, w: WPARAM, _: LPARAM) -> Result<BOOL> {
-        if Key::read(w).shift_key() && self.shift.replace(false) {
-            self.state.change_language();
+    fn OnKeyUp(&self, ctx: Ref<ITfContext>, w: WPARAM, _: LPARAM) -> Result<BOOL> {
+        let k = Key::read(w);
+        if k.shift_key() {
+            if !self.shift.replace(false) || k.ctrl || k.other {
+                return Ok(false.into());
+            }
+            let Some(ctx) = ctx.as_ref() else {
+                return Ok(false.into());
+            };
+            if self.state.origin.borrow().is_some() {
+                if edit::request(self.state.clone(), ctx, k).is_err() {
+                    self.cancel();
+                }
+            } else {
+                self.state.change_language();
+            }
             return Ok(true.into());
         }
-        Ok((self.swallow_up.take() == Some(w.0 as u16)).into())
+        if self.swallow_up.get() == Some(k.vk) {
+            self.swallow_up.set(None);
+            return Ok(true.into());
+        }
+        Ok(false.into())
     }
     fn OnPreservedKey(&self, _: Ref<ITfContext>, _: *const GUID) -> Result<BOOL> {
         Ok(false.into())

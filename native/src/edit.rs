@@ -205,10 +205,17 @@ impl Edit {
             .engine
             .try_borrow_mut()
             .map_err(|_| E_UNEXPECTED)?;
-        if !engine.wants(key.vk, key.shift, key.ctrl) {
-            return Ok(());
-        }
-        let text = engine.press(key.vk, key.shift, key.ctrl);
+        let text = if key.shift_key() {
+            if !engine.can_switch_language() {
+                return Ok(());
+            }
+            engine.press(13, false, false)
+        } else {
+            if !engine.wants(key.vk, key.shift, key.ctrl) {
+                return Ok(());
+            }
+            engine.press(key.vk, key.shift, key.ctrl)
+        };
         let view = engine.view();
         drop(engine);
         if self.epoch != self.state.epoch.get() || !self.target.current(&self.state) {
@@ -218,6 +225,9 @@ impl Edit {
             self.state.origin.take();
             self.state.popup.hide();
             insert(ctx, ec, &range, &text)?;
+        }
+        if key.shift_key() {
+            self.state.change_language();
         }
         if !view.is_empty() {
             let pos = caret(ctx, ec, &range);

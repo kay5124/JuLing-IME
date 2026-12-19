@@ -5,7 +5,7 @@
 #ifdef FileTest
 AppId=JuLing-FileTest
 PrivilegesRequired=lowest
-Uninstallable=no
+Uninstallable=yes
 CreateUninstallRegKey=no
 UsePreviousAppDir=no
 DefaultDirName={tmp}\JuLing-FileTest
@@ -74,7 +74,12 @@ Root: HKLM32; Subkey: "{#ComPath}"; ValueType: string; ValueData: "JuLing IME"; 
 Root: HKLM32; Subkey: "{#ComPath}\InprocServer32"; ValueType: string; ValueData: "{code:BinaryDir}\JuLing32-{#Ver}.dll"
 Root: HKLM32; Subkey: "{#ComPath}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
 
+[UninstallRun]
+Filename: "{code:BinaryDir}\juling-enable.exe"; Parameters: "--remove"; RunOnceId: "JuLingRemoveKeyboard"; Flags: runhidden waituntilterminated
 #endif
+
+[UninstallDelete]
+Type: dirifempty; Name: "{app}\versions"
 
 [Code]
 var
@@ -119,7 +124,7 @@ ButtonCancel=取消
 ButtonYes=是(&Y)
 ButtonNo=否(&N)
 WizardReady=準備安裝
-ReadyLabel1=將安裝 [name]，包括 64 位元及 32 位元程式使用的輸入法。%n%n請先確認 Windows 已加入「中文（繁體，台灣）」。%n安裝完成後會為目前帳號加入句翎，不變更預設輸入法。
+ReadyLabel1=按「安裝」後，句翎注音會成為目前帳號的預設鍵盤。%n原本的鍵盤也會保留。
 ReadyLabel2b=登入 Windows 時會自動檢查並下載新版，確認後才安裝。個人話術和簡繁偏好會保留。
 WizardPreparing=正在準備安裝
 WizardInstalling=安裝中
@@ -132,7 +137,7 @@ StatusSavingUninstall=正在儲存解除安裝資訊…
 FinishedHeadingLabel=[name] 已安裝
 FinishedLabel=按 Win + 空白鍵選擇「句翎注音」。%n%n如果仍顯示舊名稱或無法打字，請先儲存工作，登出 Windows 再登入一次。%n%n在開始功能表搜尋「句翎話術庫」，可新增或匯入回覆。
 FinishedLabelNoIcons=按 Win + 空白鍵選擇「句翎注音」。%n若仍顯示舊名稱或無法打字，請先儲存工作，登出 Windows 再登入一次。
-ConfirmUninstall=確定解除安裝 %1？個人話術和簡繁偏好會保留。
+ConfirmUninstall=確定移除 %1 和句翎鍵盤？個人話術和設定會保留。%n使用中的檔案會在下次重新啟動時刪除。
 UninstallAppFullTitle=解除安裝 %1
 WizardUninstalling=正在解除安裝
 UninstallStatusLabel=正在移除 %1，請稍候。

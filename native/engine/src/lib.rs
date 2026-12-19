@@ -68,6 +68,10 @@ impl Engine {
         self.action(vk, shift, ctrl).is_some()
     }
 
+    pub fn can_switch_language(&self) -> bool {
+        self.phrases.is_none() && self.candidates.is_none() && self.composition.pending.is_empty()
+    }
+
     pub fn press(&mut self, vk: u16, shift: bool, ctrl: bool) -> Option<String> {
         let action = self.action(vk, shift, ctrl)?;
         self.notice = None;

@@ -243,6 +243,22 @@ fn simplified_converts_only_committed_text_and_is_persisted() {
 }
 
 #[test]
+fn shift_switch_preserves_unfinished_input_and_picker() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    assert!(engine.can_switch_language());
+    type_keys(&mut engine, "5j/");
+    assert!(!engine.can_switch_language());
+    type_keys(&mut engine, " eji6");
+    assert!(engine.can_switch_language());
+    key(&mut engine, DOWN);
+    assert!(!engine.can_switch_language());
+    key(&mut engine, ESC);
+    type_keys(&mut engine, ";;");
+    assert!(!engine.can_switch_language());
+}
+
+#[test]
 fn semicolons_are_bopomofo_and_open_phrase_search() {
     let dir = DataDir::new();
     let mut engine = dir.engine();

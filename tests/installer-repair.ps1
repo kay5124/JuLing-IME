@@ -11,7 +11,7 @@ foreach ($required in @(
     'ValueData: "{code:BinaryDir}\JuLing32-{#Ver}.dll"',
     'ValueData: """{code:BinaryDir}\JuLingUpdate-{#Ver}.exe"""',
     'Filename: "{code:BinaryDir}\JuLingEditor-{#Ver}.exe"',
-    'ExecAsOriginalUser(', "'--enable'"
+    'ExecAsOriginalUser(', "'--enable'", 'Parameters: "--remove"; RunOnceId: "JuLingRemoveKeyboard"'
 )) {
     if (!$scriptText.Contains($required)) { throw "Missing installer contract: $required" }
 }
@@ -49,7 +49,12 @@ try {
             if ($actual.Hash -ne $expected.Hash) { throw "Invalid $bits-bit payload" }
         }
     }
-    Write-Output 'Locked legacy upgrade and same-version reinstall passed.'
+    foreach ($lock in $locks) { $lock.Dispose() }
+    $locks.Clear()
+    $result = Start-Process -FilePath "$sandbox\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -WindowStyle Hidden -Wait -PassThru
+    if ($result.ExitCode -ne 0 -or (Test-Path -LiteralPath "$sandbox\versions")) { throw 'Uninstall left installed versions' }
+    if (!(Test-Path -LiteralPath "$sandbox\Wheat64-0.2.0.dll")) { throw 'Uninstall removed an unmanaged file' }
+    Write-Output 'Locked upgrade, same-version reinstall and uninstall passed.'
 } finally {
     foreach ($lock in $locks) { $lock.Dispose() }
     if (Test-Path -LiteralPath $sandbox) {
