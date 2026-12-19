@@ -13,6 +13,7 @@ const STYLE: u32 = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY;
 pub struct Menu {
     _life: Lifetime,
     state: Rc<State>,
+    tracking: std::cell::Cell<bool>,
 }
 
 impl Menu {
@@ -20,6 +21,7 @@ impl Menu {
         Self {
             _life: Lifetime::new(),
             state,
+            tracking: std::cell::Cell::new(false),
         }
     }
 
@@ -132,7 +134,7 @@ impl Owner {
             });
         }
         let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW,
             w!("STATIC"),
             w!(""),
             WS_POPUP,
@@ -170,6 +172,9 @@ unsafe fn track(menu: HMENU, at: POINT, area: Option<RECT>) -> Result<u32> {
         rcExclude: rect,
     });
     let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_VERTICAL;
+    if owner.created {
+        let _ = SetForegroundWindow(owner.hwnd);
+    }
     let picked = TrackPopupMenuEx(
         menu,
         flags.0,
@@ -178,6 +183,7 @@ unsafe fn track(menu: HMENU, at: POINT, area: Option<RECT>) -> Result<u32> {
         owner.hwnd,
         exclude.as_ref().map(std::ptr::from_ref),
     );
+    let _ = PostMessageW(Some(owner.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
     Ok(picked.0 as u32)
 }
 
@@ -226,7 +232,12 @@ impl ITfLangBarItem_Impl for Menu_Impl {
 impl ITfLangBarItemButton_Impl for Menu_Impl {
     fn OnClick(&self, _: TfLBIClick, at: &POINT, area: *const RECT) -> Result<()> {
         let menu = native_menu(&self.status()?.items())?;
-        let id = unsafe { track(*menu, *at, area.as_ref().copied())? };
+        if self.tracking.replace(true) {
+            return Ok(());
+        }
+        let result = unsafe { track(*menu, *at, area.as_ref().copied()) };
+        self.tracking.set(false);
+        let id = result?;
         // 選單開著時仍會處理訊息，輸入法可能已被切走。
         if id == 0 || self.state.manager.borrow().is_none() {
             return Ok(());
