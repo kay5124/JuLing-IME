@@ -1,6 +1,75 @@
+use crate::{
+    composition::Candidates,
+    keys::{LEFT, PAGE_DOWN, PAGE_UP, RIGHT, TAB},
+};
 use std::fmt::Write;
 
 pub const PAGE_SIZE: usize = 9;
+const GRID_SIZE: usize = PAGE_SIZE * 3;
+
+pub enum GridAction {
+    Expand,
+    Left,
+    Right,
+    Previous,
+    Next,
+}
+
+impl Candidates {
+    pub fn grid_action(&self, vk: u16, shift: bool) -> Option<GridAction> {
+        if self.words.len() <= PAGE_SIZE {
+            return None;
+        }
+        if !self.expanded {
+            return (vk == TAB || (vk == RIGHT && !shift)).then_some(GridAction::Expand);
+        }
+        match vk {
+            LEFT => Some(GridAction::Left),
+            TAB if shift => Some(GridAction::Left),
+            RIGHT | TAB => Some(GridAction::Right),
+            PAGE_UP => Some(GridAction::Previous),
+            PAGE_DOWN => Some(GridAction::Next),
+            _ => None,
+        }
+    }
+
+    fn grid_start(&self) -> usize {
+        self.cursor - self.cursor % GRID_SIZE
+    }
+
+    pub fn navigate_grid(&mut self, action: GridAction) {
+        let start = self.grid_start();
+        match action {
+            GridAction::Expand => self.expanded = true,
+            GridAction::Left if self.cursor < start + PAGE_SIZE => self.expanded = false,
+            GridAction::Left => self.cursor -= PAGE_SIZE,
+            GridAction::Right => {
+                if page_start(self.cursor) + PAGE_SIZE < self.words.len() {
+                    self.cursor = (self.cursor + PAGE_SIZE).min(self.words.len() - 1);
+                }
+            }
+            GridAction::Previous => self.cursor = start.saturating_sub(GRID_SIZE),
+            GridAction::Next => {
+                if start + GRID_SIZE < self.words.len() {
+                    self.cursor = start + GRID_SIZE;
+                }
+            }
+        }
+    }
+
+    pub fn append(&self, out: &mut String) {
+        if self.expanded {
+            out.push_str("\n\x1eGRID");
+            let start = self.grid_start();
+            let end = (start + GRID_SIZE).min(self.words.len());
+            append_rows(out, &self.words[start..end], self.cursor - start, |word| {
+                word.text
+            });
+        } else {
+            append_page(out, &self.words, self.cursor, |word| word.text);
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum Move {
@@ -28,11 +97,27 @@ pub fn append_page<T, S: std::fmt::Display>(
     out: &mut String,
     choices: &[T],
     cursor: usize,
+    label: impl FnMut(&T) -> S,
+) {
+    let start = page_start(cursor).min(choices.len());
+    let end = (start + PAGE_SIZE).min(choices.len());
+    append_rows(out, &choices[start..end], cursor - start, label);
+}
+
+fn append_rows<T, S: std::fmt::Display>(
+    out: &mut String,
+    choices: &[T],
+    cursor: usize,
     mut label: impl FnMut(&T) -> S,
 ) {
-    let start = page_start(cursor);
-    for (index, entry) in choices.iter().skip(start).take(PAGE_SIZE).enumerate() {
-        let marker = if start + index == cursor { '▶' } else { ' ' };
-        write!(out, "\n{marker} {}. {}", index + 1, label(entry)).unwrap();
+    for (index, entry) in choices.iter().enumerate() {
+        let marker = if index == cursor { '▶' } else { ' ' };
+        write!(
+            out,
+            "\n{marker} {}. {}",
+            index % PAGE_SIZE + 1,
+            label(entry)
+        )
+        .unwrap();
     }
 }

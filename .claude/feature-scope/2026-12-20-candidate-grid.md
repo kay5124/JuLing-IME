@@ -13,11 +13,12 @@
 ## 資料層
 - [-] 不做：無新增設定、個人資料或通訊版本。
 ## 後端
-- [ ] native/engine/src/{lib,composition,candidates}.rs 及 native/engine/tests/keys.rs，驗證展開、跨欄、取消與選字記憶。
+- [x] native/engine/src/{lib,composition,candidates}.rs 及 native/engine/tests/keys.rs，驗證展開、跨欄、取消與選字記憶。
 ## 前端
 - [ ] native/src/popup/ 解析候選、排列三欄、縮放及邊界測試。
 - [ ] native/src/bridge/client/tests.rs 驗證背景引擎切換和實際候選窗。
 ## 配置與文件
-- [ ] README.md 說明按鍵及顯示條件。
+- [x] README.md 說明按鍵及顯示條件。
+- [x] package.json、native 各 Cargo 版本、installer/JuLing.iss 及 installer/notes/v0.7.6.md 同步 v0.7.6。
 ## 舊旗標盤點
 - native/engine/src/lib.rs 的 horizontal、prediction_cursor 及 phrases 為既有顯示與選字分支，原本行為獨立保留。

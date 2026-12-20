@@ -70,6 +70,7 @@ enum Action {
     InsertAscii(u8),
     Choose(Option<usize>),
     MoveChoice(Move),
+    Grid(candidates::GridAction),
     MoveComposition(bool),
     SwitchQuery,
     SwitchFilter(bool),
@@ -167,6 +168,7 @@ impl Engine {
             action,
             Action::Choose(_)
                 | Action::MoveChoice(_)
+                | Action::Grid(_)
                 | Action::OpenPredictions
                 | Action::Escape
                 | Action::Toggle
@@ -242,6 +244,11 @@ impl Engine {
                     }
                 }
             }
+            Action::Grid(action) => {
+                if let Some(choices) = &mut self.candidates {
+                    choices.navigate_grid(action);
+                }
+            }
             Action::MoveChoice(direction) => {
                 if let Some(picker) = &mut self.phrases {
                     picker.move_cursor(direction);
@@ -300,7 +307,7 @@ impl Engine {
         }
         let mut view = self.composition.display();
         if let Some(choices) = &self.candidates {
-            candidates::append_page(&mut view, &choices.words, choices.cursor, |word| word.text);
+            choices.append(&mut view);
         } else if let Some(cursor) = self.prediction_cursor {
             self.append_predictions(&mut view, cursor);
         }
@@ -333,7 +340,7 @@ impl Engine {
             self.composition.display()
         };
         if let Some(choices) = &self.candidates {
-            candidates::append_page(&mut popup, &choices.words, choices.cursor, |word| word.text);
+            choices.append(&mut popup);
         } else if let Some(cursor) = self.prediction_cursor {
             self.append_predictions(&mut popup, cursor);
         } else if self.notice.is_none() {
@@ -368,7 +375,7 @@ impl Engine {
             self.reset_predictions();
         }
         match read_horizontal(&self.dir) {
-            Ok(value) => self.horizontal = value,
+            Ok(value) => self.set_horizontal(value),
             Err(_) => self.notice = Some("無法讀取候選排列設定".into()),
         }
         match read_full_width(&self.dir) {
@@ -415,7 +422,16 @@ impl Engine {
 
     pub fn toggle_horizontal(&mut self) {
         if self.save_switch(save_horizontal(&self.dir, !self.horizontal), "候選排列") {
-            self.horizontal = !self.horizontal;
+            self.set_horizontal(!self.horizontal);
+        }
+    }
+
+    fn set_horizontal(&mut self, value: bool) {
+        self.horizontal = value;
+        if value {
+            if let Some(choices) = &mut self.candidates {
+                choices.expanded = false;
+            }
         }
     }
 
@@ -612,7 +628,12 @@ impl Engine {
                     }),
             };
         }
-        if self.candidates.is_some() {
+        if let Some(choices) = &self.candidates {
+            if !self.horizontal {
+                if let Some(action) = choices.grid_action(vk, shift) {
+                    return Some(Action::Grid(action));
+                }
+            }
             return match vk {
                 ENTER | SPACE => Some(Action::Choose(None)),
                 BACKSPACE => Some(Action::Backspace),

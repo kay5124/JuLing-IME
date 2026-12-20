@@ -13,6 +13,7 @@ const UP: u16 = 0x26;
 const DOWN: u16 = 0x28;
 const LEFT: u16 = 0x25;
 const RIGHT: u16 = 0x27;
+const PAGE_UP: u16 = 0x21;
 const PAGE_DOWN: u16 = 0x22;
 const SEMICOLON: u16 = 0xBA;
 
@@ -430,6 +431,118 @@ fn types_standard_bopomofo_and_selects_dictionary_phrases() {
     assert_eq!(key(&mut engine, ENTER).as_deref(), Some("中國"));
     type_keys(&mut engine, "fu4fu.6");
     assert_eq!(key(&mut engine, ENTER).as_deref(), Some("氣球"));
+}
+
+#[test]
+fn grid_expands_without_moving_and_numbers_follow_the_highlighted_column() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "u4");
+    key(&mut engine, DOWN);
+    key(&mut engine, DOWN);
+    let page = engine.inline_popup();
+    let original = engine.preedit();
+    key(&mut engine, RIGHT);
+    let grid = engine.inline_popup();
+    assert!(grid.starts_with("\x1eGRID\n"));
+    assert_eq!(grid.lines().count(), 28);
+    assert!(grid.contains(&page));
+    assert_eq!(engine.preedit(), original);
+    assert_eq!(engine.popup_text(false), engine.view());
+    key(&mut engine, LEFT);
+    assert_eq!(engine.inline_popup(), page);
+    key(&mut engine, TAB);
+    assert_eq!(engine.inline_popup(), grid);
+    key(&mut engine, RIGHT);
+    let second = engine.inline_popup();
+    assert!(second.lines().nth(11).unwrap().starts_with("▶ 2. "));
+    let sixth = second
+        .lines()
+        .nth(15)
+        .unwrap()
+        .strip_prefix("  6. ")
+        .unwrap();
+    key(&mut engine, b'6'.into());
+    assert_eq!(engine.preedit().unwrap().text, sixth);
+    assert_eq!(key(&mut engine, ENTER).unwrap(), sixth);
+    let mut next = dir.engine();
+    type_keys(&mut next, "u4");
+    key(&mut next, DOWN);
+    assert_eq!(next.inline_popup().lines().count(), 9);
+    assert_eq!(
+        next.inline_popup().lines().next().unwrap(),
+        format!("▶ 1. {sixth}")
+    );
+}
+
+#[test]
+fn grid_pages_and_mid_sentence_selection_preserve_neighbors() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "su3u4ji3");
+    key(&mut engine, LEFT);
+    key(&mut engine, DOWN);
+    let before = engine.preedit().unwrap();
+    key(&mut engine, RIGHT);
+    let first = engine.inline_popup();
+    assert!(first.starts_with("\x1eGRID\n"));
+    key(&mut engine, PAGE_DOWN);
+    let later = engine.inline_popup();
+    assert_ne!(later, first);
+    key(&mut engine, PAGE_UP);
+    assert_eq!(engine.inline_popup(), first);
+    key(&mut engine, RIGHT);
+    key(&mut engine, RIGHT);
+    let third = engine.inline_popup();
+    let selected = third
+        .lines()
+        .nth(19)
+        .unwrap()
+        .strip_prefix("▶ 1. ")
+        .unwrap();
+    key(&mut engine, ENTER);
+    let mut expected = before.text;
+    let start = expected.char_indices().nth(1).unwrap().0;
+    let end = expected.char_indices().nth(2).unwrap().0;
+    expected.replace_range(start..end, selected);
+    assert_eq!(engine.preedit().unwrap().text, expected);
+    key(&mut engine, DOWN);
+    key(&mut engine, RIGHT);
+    key(&mut engine, ESC);
+    assert_eq!(engine.preedit().unwrap().text, expected);
+    assert_eq!(key(&mut engine, ENTER), Some(expected));
+}
+
+#[test]
+fn grid_leaves_horizontal_navigation_and_composition_alone() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    engine.toggle_horizontal();
+    type_keys(&mut engine, "su3u4");
+    key(&mut engine, LEFT);
+    key(&mut engine, RIGHT);
+    assert_eq!(engine.preedit().unwrap().start, 2);
+    key(&mut engine, DOWN);
+    key(&mut engine, RIGHT);
+    assert!(engine
+        .inline_popup()
+        .lines()
+        .nth(1)
+        .unwrap()
+        .starts_with("▶ 2. "));
+    assert_eq!(engine.inline_popup().lines().count(), 9);
+    engine.toggle_horizontal();
+    assert_eq!(engine.press(TAB, true, false), None);
+    assert!(engine.inline_popup().starts_with("\x1eGRID\n"));
+    juling_engine::save_horizontal(&dir.0, true).unwrap();
+    engine.refresh_mode();
+    assert_eq!(engine.inline_popup().lines().count(), 9);
+    assert!(engine
+        .inline_popup()
+        .lines()
+        .nth(1)
+        .unwrap()
+        .starts_with("▶ 2. "));
 }
 
 #[test]

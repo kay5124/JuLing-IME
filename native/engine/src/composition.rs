@@ -19,6 +19,7 @@ pub struct Word {
 pub struct Candidates {
     pub words: Vec<Word>,
     pub cursor: usize,
+    pub expanded: bool,
 }
 
 #[derive(Default)]
@@ -357,6 +358,7 @@ impl Composition {
         Candidates {
             words: choices,
             cursor: 0,
+            expanded: false,
         }
     }
 
@@ -512,6 +514,32 @@ impl Word {
             text: &self.text[start..end],
         })
     }
+}
+
+#[test]
+fn grid_needs_a_second_column_and_clamps_incomplete_columns() {
+    use crate::{candidates::GridAction, keys::*};
+    let word = Word {
+        span: 0..1,
+        text: "字",
+    };
+    let mut list = Candidates {
+        words: vec![word.clone(); 9],
+        cursor: 8,
+        expanded: false,
+    };
+    assert!(list.grid_action(RIGHT, false).is_none());
+    list.words.push(word);
+    let open = list.grid_action(RIGHT, false).unwrap();
+    list.navigate_grid(open);
+    assert!(list.expanded);
+    assert_eq!(list.cursor, 8);
+    list.navigate_grid(GridAction::Right);
+    assert_eq!(list.cursor, 9);
+    list.navigate_grid(GridAction::Right);
+    assert_eq!(list.cursor, 9);
+    list.navigate_grid(GridAction::Left);
+    assert_eq!(list.cursor, 0);
 }
 
 fn utf16_offset(path: &[Word], syllable: usize, round_up: bool) -> usize {
