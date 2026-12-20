@@ -331,13 +331,13 @@ impl Layout {
         let width = (used.max(texts + 2 * d(INSET)) + 2 * d(PAD))
             .max(least)
             .min(max);
-        if horizontal {
-            // 橫排依字寬排列，不撐滿整個寬度。
-        } else if let Some(grid) = &grid {
-            grid.spread_columns(&mut items, width - 2 * d(PAD) - used);
-        } else {
-            for item in &mut items {
-                item.area.right = width - 2 * d(PAD);
+        if !horizontal {
+            if let Some(grid) = &grid {
+                grid.spread_columns(&mut items, width - 2 * d(PAD) - used);
+            } else {
+                for item in &mut items {
+                    item.area.right = width - 2 * d(PAD);
+                }
             }
         }
         let rule = if head.is_empty() || items.is_empty() {

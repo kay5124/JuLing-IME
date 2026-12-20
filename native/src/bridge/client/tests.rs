@@ -246,7 +246,7 @@ fn upgrade_without_restarting_host() {
     assert_eq!(rt.preedit().unwrap().text, "你好");
     rt.clear();
     println!("選字記憶跨引擎套用與清除成功");
-    for horizontal in [true, false] {
+    for (horizontal, forward, back) in [(true, 40, 38), (false, 39, 37)] {
         juling_engine::save_horizontal(&dir, horizontal).unwrap();
         rt.refresh_mode();
         for vk in [85, 52, 40] {
@@ -254,20 +254,20 @@ fn upgrade_without_restarting_host() {
         }
         let preedit = rt.preedit();
         let single = size(&mut rt, second);
-        press(&mut rt, 39);
+        press(&mut rt, forward);
         let grid = size(&mut rt, second);
         println!("ㄧˋ horizontal={horizontal} single {single:?}, expanded {grid:?}");
         if horizontal {
-            assert!(grid.1 > single.1);
+            assert!(grid.1 > single.1 && grid.0 > grid.1);
         } else {
             assert!(grid.0 > single.0 && grid.1 <= single.1 * 2);
         }
         assert_eq!(rt.preedit(), preedit);
-        press(&mut rt, 37);
+        press(&mut rt, back);
         assert_eq!(size(&mut rt, second), single);
         press(&mut rt, 9);
         assert_eq!(size(&mut rt, second), grid);
-        for vk in [39, 39, 39, 37] {
+        for vk in [forward, forward, forward, back] {
             press(&mut rt, vk);
         }
         assert_eq!(size(&mut rt, second), grid);

@@ -13,7 +13,7 @@
 ## 後端
 - [x] native/engine/src/ 和 native/engine/tests/keys.rs 驗證跨頁與短欄返回、重新讀取橫排偏好。
 ## 前端
-- [ ] native/src/popup/ 橫排三列及縮放驗證。
+- [x] native/src/popup/ 橫排三列及縮放驗證。
 - [x] native/src/bridge/client/tests.rs 驗證兩種排列的實際候選窗展開與收合。
 ## 配置與文件
 - [x] README.md、package.json、native 各 Cargo 版本、installer/JuLing.iss 及 installer/notes/v0.7.7.md 同步說明及版本。
