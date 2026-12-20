@@ -206,7 +206,10 @@ impl Grid {
 }
 
 pub struct Layout {
+    pub aside: String,
     pub head: Vec<String>,
+    pub head_line: i32,
+    pub rule: i32,
     pub items: Vec<Item>,
     pub note: Vec<String>,
     /// 候選字前的編號寬度。
@@ -247,8 +250,14 @@ impl Layout {
 
         let inner = max - 2 * d(PAD);
         let content = (inner - 2 * d(INSET)).max(1);
-        let hint = spaced(memory.width(&fonts.small, &view.hint));
-        let head = if view.head.is_empty() && view.hint.is_empty() {
+        let aside = view.aside();
+        let hint = memory.width(&fonts.small, &aside);
+        let (hint, head_line) = if view.head.is_empty() {
+            (hint, d(STATUS_LINE))
+        } else {
+            (spaced(hint), d(LINE))
+        };
+        let head = if view.head.is_empty() && aside.is_empty() {
             Vec::new()
         } else {
             wrap_head(memory, &fonts.main, &view.head, (content - hint).max(1))
@@ -323,7 +332,8 @@ impl Layout {
         }
 
         let texts = (widest_line(&fonts.main, &head) + hint).max(widest_line(&fonts.small, &note));
-        let least = if view.passive || (horizontal && !items.is_empty()) {
+        let only_status = view.head.is_empty() && items.is_empty();
+        let least = if view.passive || only_status || (horizontal && !items.is_empty()) {
             0
         } else {
             d(MIN_WIDTH)
@@ -340,14 +350,18 @@ impl Layout {
                 }
             }
         }
-        let rule = if head.is_empty() || items.is_empty() {
+        let rule = if view.head.is_empty() || items.is_empty() {
             0
         } else {
             d(RULE)
         };
-        let height = 2 * d(PAD) + (head.len() + note.len()) as i32 * d(LINE) + rule + bottom;
+        let texts = head.len() as i32 * head_line + note.len() as i32 * d(LINE);
+        let height = 2 * d(PAD) + texts + rule + bottom;
         Self {
+            aside,
             head,
+            head_line,
+            rule,
             items,
             note,
             number,

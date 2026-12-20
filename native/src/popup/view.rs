@@ -6,6 +6,7 @@ const MAX_CHARS: usize = 96;
 const PASSIVE: &str = "⇥ ";
 /// 引擎展開多組候選時，在第一個候選前加上的一整行。
 const GRID: &str = "\u{1e}GRID";
+const NO_PHRASE: &str = "找不到話術";
 pub const GROUP_LEN: usize = 9;
 pub const MAX_GROUPS: usize = 3;
 
@@ -22,6 +23,8 @@ pub struct Row {
 pub struct View {
     pub head: String,
     pub hint: String,
+    /// 全半形與大小寫；話術清單固定留空。
+    pub status: String,
     pub rows: Vec<Row>,
     pub note: String,
     /// 自動候選：只供參考，尚未進入挑選。
@@ -31,6 +34,14 @@ pub struct View {
 }
 
 impl View {
+    pub fn with_status(text: &str, status: &str) -> Self {
+        let mut view = Self::parse(text);
+        if !view.is_phrases() {
+            view.status = clean(status).trim().into();
+        }
+        view
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut view = Self::default();
         let mut limit = MAX_LINES;
@@ -43,11 +54,7 @@ impl View {
                 limit = MAX_LINES + GROUP_LEN * (MAX_GROUPS - 1) + 1;
                 continue;
             }
-            let line: String = line
-                .chars()
-                .take(MAX_CHARS)
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .collect();
+            let line = clean(line);
             if let Some(title) = line.strip_prefix(PASSIVE) {
                 view.passive = true;
                 view.rows.push(Row {
@@ -89,12 +96,32 @@ impl View {
     }
 
     pub fn is_phrases(&self) -> bool {
-        self.rows.iter().any(|row| !row.code.is_empty())
+        self.hint == NO_PHRASE || self.rows.iter().any(|row| !row.code.is_empty())
+    }
+
+    /// 頁碼與輸入狀態排在同一行。
+    pub fn aside(&self) -> String {
+        if self.hint.is_empty() || self.status.is_empty() {
+            format!("{}{}", self.hint, self.status)
+        } else {
+            format!("{}　{}", self.hint, self.status)
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.head.is_empty() && self.hint.is_empty() && self.rows.is_empty() && self.note.is_empty()
+        self.head.is_empty()
+            && self.hint.is_empty()
+            && self.status.is_empty()
+            && self.rows.is_empty()
+            && self.note.is_empty()
     }
+}
+
+fn clean(line: &str) -> String {
+    line.chars()
+        .take(MAX_CHARS)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 fn row(line: &str, grid: bool) -> Option<Row> {
@@ -125,7 +152,7 @@ fn row(line: &str, grid: bool) -> Option<Row> {
 
 fn head(line: &str) -> (String, String) {
     match line.rsplit_once("  ") {
-        Some((head, hint)) if is_page(hint) || hint == "找不到話術" => {
+        Some((head, hint)) if is_page(hint) || hint == NO_PHRASE => {
             (head.trim().into(), hint.into())
         }
         _ => (line.trim().into(), String::new()),
@@ -256,6 +283,45 @@ pub(super) mod tests {
             let view = View::parse(&text.replace("\u{1e}GRID", other));
             assert_eq!(view.rows.len(), MAX_LINES - 2);
             assert!(view.rows.iter().all(|row| !row.number.is_empty()));
+        }
+    }
+
+    #[test]
+    fn status_joins_every_list_except_phrases() {
+        let status = "半形 · 大寫";
+        for text in [
+            "",
+            "ㄓ",
+            "ㄓ\n▶ 1. 之",
+            "▶ 1. 之\n  2. 隻",
+            "⇥ 妳好\n⇥ 你好嗎",
+            "ㄏㄠ\n⇥ 好",
+            "無法讀取預測設定",
+            &grid_text("", 27, 12),
+        ] {
+            let view = View::with_status(text, status);
+            assert_eq!(view.aside(), status, "{text:?}");
+            assert_eq!(view.rows, View::parse(text).rows);
+        }
+        let paged = View::with_status("今天ㄊ  1/2\n▶ 1. 他", status);
+        assert_eq!(paged.aside(), "1/2　半形 · 大寫");
+        for (text, hint) in [
+            ("hello  2/3\n▶ 1. hi-a · 問候  您好", "2/3"),
+            ("← 全部 →\n▶ 1. wait · ★ 稍候  請稍候", ""),
+            ("xyz  找不到話術", "找不到話術"),
+        ] {
+            let view = View::with_status(text, status);
+            assert_eq!(view, View::parse(text));
+            assert_eq!(view.aside(), hint);
+        }
+    }
+
+    #[test]
+    fn status_alone_is_worth_showing_but_blank_is_not() {
+        assert!(!View::with_status("", "半形").is_empty());
+        for blank in ["", " ", "\n"] {
+            assert!(View::with_status("", blank).is_empty());
+            assert!(View::with_status("\n", blank).is_empty());
         }
     }
 

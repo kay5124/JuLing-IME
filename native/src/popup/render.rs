@@ -384,6 +384,8 @@ const INSET: i32 = 10;
 const GAP: i32 = 12;
 const NUMBER: i32 = 22;
 const LINE: i32 = 26;
+/// 沒有組字時，頁碼與輸入狀態那一行只放小字。
+const STATUS_LINE: i32 = 20;
 /// 一列候選在文字行高以外的上下留白。
 const ROW_PAD: i32 = 6;
 const PASSIVE_PAD: i32 = 2;
@@ -503,17 +505,24 @@ fn draw(
                 left,
                 top: y,
                 right,
-                bottom: y + d(LINE),
+                bottom: y + layout.head_line,
             };
             let memory = &canvas.memory;
             memory.text(&fonts.main, palette.text, line, at, DT_LEFT);
             if index == 0 {
-                memory.text(&fonts.small, palette.muted, &view.hint, at, DT_RIGHT);
+                let (color, align) = if !view.head.is_empty() {
+                    (palette.muted, DT_RIGHT)
+                } else if view.rows.is_empty() {
+                    (palette.text, DT_LEFT)
+                } else {
+                    (palette.muted, DT_LEFT)
+                };
+                memory.text(&fonts.small, color, &layout.aside, at, align);
             }
             y = at.bottom;
         }
-        if !view.rows.is_empty() {
-            let top = y + (d(RULE) - edge) / 2;
+        if layout.rule > 0 {
+            let top = y + (layout.rule - edge) / 2;
             canvas.round(
                 RECT {
                     left,
@@ -524,7 +533,7 @@ fn draw(
                 0,
                 palette.border,
             );
-            y += d(RULE);
+            y += layout.rule;
         }
     }
     if view.passive {
@@ -838,6 +847,84 @@ pub(super) mod tests {
             &arranged(WORDS, true, &DARK, 96, SCREEN),
             DARK.select
         ));
+    }
+
+    fn with_status(text: &str, status: &str, palette: &Palette, dpi: i32) -> Image {
+        render(
+            &View::with_status(text, status),
+            false,
+            palette,
+            dpi,
+            SCREEN,
+        )
+        .unwrap()
+    }
+
+    /// 文字墨跡離卡片邊緣的距離：左、上、右、下。
+    fn blank(image: &Image, palette: &Palette, dpi: i32) -> [i32; 4] {
+        let (card, width, edge) = (image.card, image.size().cx, dp(4, dpi));
+        let (mut left, mut top) = (card.right, card.bottom);
+        let (mut right, mut bottom) = (card.left, card.top);
+        for y in card.top + edge..card.bottom - edge {
+            for x in card.left + edge..card.right - edge {
+                let pixel = image.canvas.pixels()[(y * width + x) as usize] & 0xff_ffff;
+                if pixel != palette.back {
+                    (left, top) = (left.min(x), top.min(y));
+                    (right, bottom) = (right.max(x + 1), bottom.max(y + 1));
+                }
+            }
+        }
+        [
+            left - card.left,
+            top - card.top,
+            card.right - right,
+            card.bottom - bottom,
+        ]
+    }
+
+    #[test]
+    fn status_alone_is_a_snug_readable_label() {
+        let _guard = serial();
+        for palette in [LIGHT, DARK, Palette::contrast()] {
+            for dpi in [96, 120, 144, 192, 288, 480] {
+                let widths = ["半形", "全形 · 大寫", "半形 · 大寫關閉"].map(|status| {
+                    let image = with_status("", status, &palette, dpi);
+                    let card = image.card;
+                    assert_eq!(card.bottom - card.top, 2 * dp(PAD, dpi) + dp(20, dpi));
+                    let blank = blank(&image, &palette, dpi);
+                    assert!(
+                        blank.iter().all(|&gap| gap <= dp(20, dpi)),
+                        "{status} {dpi}: {blank:?}"
+                    );
+                    assert!(has_color(&image, palette.text));
+                    card.right - card.left
+                });
+                assert!(widths[0] < widths[1] && widths[1] < widths[2]);
+                assert!(widths[2] < dp(MIN_WIDTH, dpi));
+            }
+        }
+    }
+
+    #[test]
+    fn status_adds_one_line_without_moving_the_candidates() {
+        let _guard = serial();
+        for dpi in [96, 144, 192, 288] {
+            for (text, extra) in [
+                (PASSIVE, STATUS_LINE),
+                ("▶ 1. 好\n  2. 郝", STATUS_LINE),
+                (WORDS, 0),
+                ("ㄓ", 0),
+                (PHRASES, 0),
+            ] {
+                let height = |image: &Image| image.card.bottom - image.card.top;
+                let plain = image(text, &LIGHT, dpi, SCREEN);
+                let labelled = with_status(text, "半形 · 大寫", &LIGHT, dpi);
+                assert_eq!(height(&labelled), height(&plain) + dp(extra, dpi));
+            }
+            let plain = image(PHRASES, &LIGHT, dpi, SCREEN);
+            let labelled = with_status(PHRASES, "半形 · 大寫", &LIGHT, dpi);
+            assert!(plain.canvas.pixels() == labelled.canvas.pixels());
+        }
     }
 
     /// 反白列在點陣圖中的外框。
@@ -1184,9 +1271,14 @@ pub(super) mod tests {
                 ("typing", "今天ㄊㄧㄢ", false),
                 ("long", &long, false),
                 ("empty", "abc  找不到話術", false),
+                ("status", "", false),
+                ("inline", "▶ 1. 好\n  2. 郝\n  3. 很好", false),
+                ("inline-horizontal", "▶ 1. 好\n  2. 郝\n  3. 很好", true),
+                ("paged", "今天ㄊ  1/2\n▶ 1. 他\n  2. 她", false),
             ] {
                 for dpi in [96, 192] {
-                    let image = arranged(text, horizontal, &palette, dpi, SCREEN);
+                    let view = View::with_status(text, "半形 · 大寫");
+                    let image = render(&view, horizontal, &palette, dpi, SCREEN).unwrap();
                     let SIZE { cx, cy } = image.size();
                     let mut file = b"BM".to_vec();
                     for n in [54 + cx * cy * 4, 0, 54, 40, cx, -cy, 32 << 16 | 1] {

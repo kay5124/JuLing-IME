@@ -4,7 +4,8 @@ use std::cell::Cell;
 use view::View;
 use windows::Win32::{
     Graphics::Gdi::*,
-    UI::{HiDpi::*, Input::KeyboardAndMouse::GetFocus, WindowsAndMessaging::*},
+    System::Threading::GetCurrentThreadId,
+    UI::{HiDpi::*, WindowsAndMessaging::*},
 };
 
 mod render;
@@ -30,16 +31,32 @@ fn place(p: POINT, w: i32, h: i32, area: RECT, dpi: i32) -> (i32, i32) {
     )
 }
 
-pub(crate) unsafe fn fallback() -> POINT {
-    let mut p = POINT::default();
-    let hwnd = GetFocus();
-    if !hwnd.is_invalid() && GetCaretPos(&mut p).is_ok() && ClientToScreen(hwnd, &mut p).as_bool() {
-        p.y += dp(26, GetDpiForWindow(hwnd).max(96) as i32);
-    } else {
-        let _ = GetCursorPos(&mut p);
-        p.y += 18;
+/// 本執行緒的系統插入點下緣；`GetCaretPos` 沒有插入點時也會成功並回傳原點，不能用。
+pub(crate) unsafe fn fallback() -> Option<POINT> {
+    let thread = GetCurrentThreadId();
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    GetGUIThreadInfo(thread, &mut info).ok()?;
+    let (hwnd, caret) = (info.hwndCaret, info.rcCaret);
+    if hwnd.is_invalid()
+        || GetWindowThreadProcessId(hwnd, None) != thread
+        || caret.bottom <= caret.top
+    {
+        return None;
     }
-    p
+    let mut p = POINT {
+        x: caret.left,
+        y: caret.bottom,
+    };
+    ClientToScreen(hwnd, &mut p).ok().ok()?;
+    let inside = POINT { y: p.y - 1, ..p };
+    if MonitorFromPoint(inside, MONITOR_DEFAULTTONULL).is_invalid() {
+        return None;
+    }
+    p.y += dp(4, GetDpiForWindow(hwnd).max(96) as i32);
+    Some(p)
 }
 
 /// 座標與視窗都落在宿主執行緒的 DPI 空間；宿主不支援多螢幕縮放時，由系統代為放大。
@@ -53,17 +70,17 @@ unsafe fn scale(monitor: HMONITOR) -> i32 {
     x.clamp(96, 960) as i32
 }
 
-unsafe fn create() -> Result<HWND> {
+unsafe fn create(at: POINT, size: SIZE) -> Result<HWND> {
     const SS_NOPREFIX: WINDOW_STYLE = WINDOW_STYLE(0x80);
     CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED,
         w!("STATIC"),
         w!(""),
         WS_POPUP | SS_NOPREFIX,
-        0,
-        0,
-        1,
-        1,
+        at.x,
+        at.y,
+        size.cx,
+        size.cy,
         None,
         None,
         None,
@@ -71,7 +88,7 @@ unsafe fn create() -> Result<HWND> {
     )
 }
 
-unsafe fn present(hwnd: HWND, image: &Image, x: i32, y: i32) -> Result<()> {
+unsafe fn present(hwnd: HWND, image: &Image, at: POINT) -> Result<()> {
     let blend = BLENDFUNCTION {
         BlendOp: AC_SRC_OVER as u8,
         SourceConstantAlpha: 255,
@@ -81,10 +98,7 @@ unsafe fn present(hwnd: HWND, image: &Image, x: i32, y: i32) -> Result<()> {
     UpdateLayeredWindow(
         hwnd,
         None,
-        Some(&POINT {
-            x: x - image.card.left,
-            y: y - image.card.top,
-        }),
+        Some(&at),
         Some(&image.size()),
         Some(image.dc()),
         Some(&POINT::default()),
@@ -113,12 +127,12 @@ impl Popup {
         self.show_input(text, at, "");
     }
 
-    pub fn show_input(&self, text: &str, at: Option<POINT>, width: &str) {
-        let mut view = View::parse(text);
-        if !view.is_empty() && !view.passive && view.hint.is_empty() {
-            view.hint = width.to_owned();
-        }
-        if view.is_empty() || unsafe { self.update(text, &view, at) }.is_err() {
+    /// `hint` 是輸入狀態全文，例如「半形 · 大寫」；`text` 留空時只顯示狀態。
+    /// `at` 與系統插入點都沒有時不顯示，下次呼叫會重新定位。
+    pub fn show_input(&self, text: &str, at: Option<POINT>, hint: &str) {
+        let view = View::with_status(text, hint);
+        let title = if text.is_empty() { hint } else { text };
+        if view.is_empty() || unsafe { self.update(title, &view, at) }.is_err() {
             self.hide();
         }
     }
@@ -137,7 +151,7 @@ impl Popup {
     }
 
     unsafe fn prepare(&self, text: &str, view: &View, at: Option<POINT>) -> Result<HWND> {
-        let p = at.unwrap_or_else(|| fallback());
+        let p = at.or_else(|| fallback()).ok_or(E_FAIL)?;
         let monitor = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -159,13 +173,17 @@ impl Popup {
             bottom,
         } = image.card;
         let (x, y) = place(p, right - left, bottom - top, area, dpi);
+        let origin = POINT {
+            x: x - left,
+            y: y - top,
+        };
 
         if !IsWindow(Some(self.hwnd.get())).as_bool() {
-            self.hwnd.set(create()?);
+            self.hwnd.set(create(origin, image.size())?);
         }
         let hwnd = self.hwnd.get();
         let _ = SetWindowTextW(hwnd, &HSTRING::from(text));
-        present(hwnd, &image, x, y)?;
+        present(hwnd, &image, origin)?;
         Ok(hwnd)
     }
 }
@@ -199,6 +217,95 @@ mod tests {
         let p = POINT { x: -1900, y: 100 };
         assert_eq!(place(p, 400, 300, SECOND, 96), (-1900, 100));
         assert_eq!(place(p, 4000, 3000, SECOND, 96), (-1920, 0));
+    }
+
+    fn bounds(hwnd: HWND) -> RECT {
+        let mut rect = RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut rect) }.unwrap();
+        rect
+    }
+
+    /// 在另一個桌面執行，視窗真的顯示也不會出現在使用者的畫面上。
+    fn on_hidden_desktop(name: &str, test: fn()) {
+        use windows::Win32::System::StationsAndDesktops::*;
+        let name = HSTRING::from(format!("JuLingPopupTest-{name}-{}", std::process::id()));
+        let thread = std::thread::spawn(move || unsafe {
+            let access = 0x10000000;
+            let flags = DESKTOP_CONTROL_FLAGS(0);
+            let desk = CreateDesktopW(&name, None, None, flags, access, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+            let result = std::panic::catch_unwind(test);
+            (desk.0 as usize, result)
+        });
+        let (desk, result) = thread.join().unwrap();
+        unsafe { CloseDesktop(HDESK(desk as _)) }.unwrap();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    #[test]
+    fn window_starts_hidden_at_its_final_place() {
+        for at in [POINT { x: 300, y: 200 }, POINT { x: -900, y: -40 }] {
+            unsafe {
+                let hwnd = create(at, SIZE { cx: 120, cy: 60 }).unwrap();
+                let (rect, visible) = (bounds(hwnd), IsWindowVisible(hwnd).as_bool());
+                DestroyWindow(hwnd).unwrap();
+                assert!(!visible);
+                assert_eq!((rect.left, rect.top), (at.x, at.y));
+                assert_eq!((rect.right, rect.bottom), (at.x + 120, at.y + 60));
+            }
+        }
+    }
+
+    #[test]
+    fn fallback_needs_a_real_caret_on_a_screen() {
+        on_hidden_desktop("caret", || unsafe {
+            let mut origin = POINT { x: 9, y: 9 };
+            assert!(GetCaretPos(&mut origin).is_ok() && origin == POINT::default());
+            assert!(fallback().is_none());
+            let place = POINT { x: 240, y: 180 };
+            let hwnd = create(place, SIZE { cx: 200, cy: 100 }).unwrap();
+            assert!(fallback().is_none());
+            CreateCaret(hwnd, None, 2, 20).unwrap();
+            SetCaretPos(30, 40).unwrap();
+            assert_eq!(fallback(), Some(POINT { x: 270, y: 244 }));
+            SetCaretPos(-30_000, -30_000).unwrap();
+            assert!(fallback().is_none());
+            DestroyCaret().unwrap();
+            assert!(fallback().is_none());
+            DestroyWindow(hwnd).unwrap();
+        });
+    }
+
+    #[test]
+    fn popup_waits_for_a_position_and_hides_without_one() {
+        let _guard = render::tests::serial();
+        on_hidden_desktop("show", || unsafe {
+            let popup = Popup::default();
+            popup.show_input("ㄓ", None, "半形");
+            assert!(popup.hwnd.get().is_invalid());
+
+            let at = POINT { x: 320, y: 240 };
+            for (text, hint) in [("", "半形 · 大寫"), ("ㄓ\n▶ 1. 之", "全形")] {
+                popup.show_input(text, Some(at), hint);
+                let hwnd = popup.hwnd.get();
+                assert!(IsWindowVisible(hwnd).as_bool());
+                let rect = bounds(hwnd);
+                assert!(rect.left <= at.x && rect.right > at.x);
+                assert!(rect.top <= at.y && rect.bottom > at.y);
+                assert!(at.x - rect.left < 40 && at.y - rect.top < 40);
+            }
+            let hwnd = popup.hwnd.get();
+            popup.show_input("ㄓ", None, "半形");
+            assert!(!IsWindow(Some(hwnd)).as_bool());
+
+            popup.show_input("ㄓ", Some(at), "半形");
+            let hwnd = popup.hwnd.get();
+            assert!(IsWindowVisible(hwnd).as_bool());
+            popup.show_input("", Some(at), "");
+            assert!(!IsWindow(Some(hwnd)).as_bool());
+        });
     }
 
     /// 視窗全程隱藏，只確認系統接受貼圖、樣式不搶焦點且會銷毀。
