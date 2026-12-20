@@ -212,10 +212,10 @@ impl ITfEditSession_Impl for Inspect_Impl {
     }
 }
 
-pub fn inspect(ctx: &ITfContext, client: u32, locate: bool) -> Option<Field> {
+pub fn inspect(ctx: &ITfContext, client: u32, locate: bool) -> Result<Field> {
     let focus = Focus::now();
     if blocked(ctx) {
-        return None;
+        return Err(TF_E_READONLY.into());
     }
     let result = Rc::new(Cell::new(None));
     let session: ITfEditSession = Inspect {
@@ -226,15 +226,13 @@ pub fn inspect(ctx: &ITfContext, client: u32, locate: bool) -> Option<Field> {
     }
     .into();
     unsafe {
-        ctx.RequestEditSession(client, &session, TF_ES_SYNC | TF_ES_READ)
-            .ok()?
-            .ok()
+        ctx.RequestEditSession(client, &session, TF_ES_SYNC | TF_ES_READ)?
             .ok()?;
     }
     if Focus::now() != focus {
-        return None;
+        return Err(TF_E_DISCONNECTED.into());
     }
-    result.get()
+    result.get().ok_or_else(|| TF_E_READONLY.into())
 }
 
 #[implement(ITfEditSession)]
@@ -354,7 +352,9 @@ impl Edit {
                 return Err(TF_E_DISCONNECTED.into());
             }
         }
-        if previous.is_none() && self.state.queue.borrow().is_empty() {
+        if previous.as_ref().is_none_or(|t| t.range.is_none())
+            && self.state.queue.borrow().is_empty()
+        {
             self.state
                 .engine
                 .try_borrow_mut()
@@ -518,11 +518,12 @@ pub fn request(state: Rc<State>, ctx: &ITfContext, key: Key) -> Result<bool> {
     }
     let handled = Rc::new(Cell::new(true));
     let called = Rc::new(Cell::new(false));
+    let epoch = state.epoch.get();
     let session: ITfEditSession = Edit {
         _life: Lifetime::new(),
-        epoch: state.epoch.get(),
+        epoch,
         state: state.clone(),
-        target,
+        target: target.clone(),
         key,
         start: Instant::now(),
         handled: handled.clone(),
@@ -536,10 +537,11 @@ pub fn request(state: Rc<State>, ctx: &ITfContext, key: Key) -> Result<bool> {
     };
     if let Err(e) = ask(TF_ES_SYNC | TF_ES_READWRITE) {
         if !called.get() && matches!(e.code(), TF_E_SYNCHRONOUS | TF_E_LOCKED) {
-            if inspect(ctx, state.client.get(), false).is_none() {
+            if epoch != state.epoch.get() || !target.matches(ctx) || blocked(ctx) {
                 state.reset();
                 return Ok(false);
             }
+            state.origin.replace(Some(target));
             ask(TF_ES_ASYNC | TF_ES_READWRITE)?;
         } else {
             return Err(e);

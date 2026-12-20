@@ -152,6 +152,21 @@ fn upgrade_without_restarting_host() {
     rt.feedback(&popup, at, false, false, false).unwrap();
     rt.clear();
     assert!(!desktop.has_candidate(first));
+    let idle = rt.remote.as_ref().unwrap();
+    unsafe {
+        SetEvent(idle.pipe.stop.0).unwrap();
+        assert_eq!(WaitForSingleObject(idle.process.0, 2000), WAIT_OBJECT_0);
+    }
+    rt.change(Engine::toggle_width);
+    assert!(rt.remote.is_none() && rt.retry.is_none());
+    rt.switch(&current, BUILD);
+    let first = pid(&rt);
+    assert!(rt.full_width());
+    rt.feedback(&popup, at, false, false, false).unwrap();
+    assert!(desktop.has_candidate(first));
+    rt.clear();
+    rt.change(Engine::toggle_width);
+    assert!(!rt.full_width());
     let marks = dir.join("phrase-groups.txt");
     std::fs::write(dir.join("phrases.txt"), "a|甲|甲\nb|乙|乙").unwrap();
     std::fs::write(&marks, "b\t1\t其他\n").unwrap();

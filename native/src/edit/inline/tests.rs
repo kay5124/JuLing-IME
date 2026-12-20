@@ -6,6 +6,7 @@ struct Document {
     selection: Cell<TS_SELECTION_ACP>,
     truncate: Cell<bool>,
     scope: Cell<Option<InputScope>>,
+    locked: Cell<bool>,
 }
 
 #[implement(ITfInputScope)]
@@ -54,6 +55,9 @@ impl ITextStoreACP_Impl for TextStore_Impl {
         Ok(())
     }
     fn RequestLock(&self, dwlockflags: u32) -> Result<HRESULT> {
+        if self.doc.locked.get() {
+            return Ok(TS_E_SYNCHRONOUS);
+        }
         let sink = self.sink.borrow().clone().ok_or(E_FAIL)?;
         unsafe {
             sink.OnLockGranted(TEXT_STORE_LOCK_FLAGS(dwlockflags))?;
@@ -369,10 +373,29 @@ fn real_tsf_composition_in_middle_of_existing_text() -> Result<()> {
         )?;
         let ctx = context.unwrap();
         manager.Push(&ctx)?;
-        assert!(inspect(&ctx, client, true).is_some());
+        assert!(inspect(&ctx, client, true).is_ok());
         let (keys, live) = crate::service::Tip::test_keys(client);
+        let target = Target {
+            focus: Focus::now(),
+            context: ctx.clone(),
+            range: None,
+            at: None,
+        };
+        doc.locked.set(true);
+        assert!(!keys.OnTestKeyDown(&ctx, WPARAM(85), LPARAM(0))?.as_bool());
+        live.origin.replace(Some(target));
+        live.pending.set(Some(Key::test_plain(85)));
+        let epoch = live.epoch.get();
+        assert!(keys.OnTestKeyDown(&ctx, WPARAM(54), LPARAM(0))?.as_bool());
+        assert!(keys.OnKeyDown(&ctx, WPARAM(54), LPARAM(0))?.as_bool());
+        assert!(keys.OnTestKeyUp(&ctx, WPARAM(54), LPARAM(0))?.as_bool());
+        assert!(keys.OnKeyUp(&ctx, WPARAM(54), LPARAM(0))?.as_bool());
+        assert_eq!(live.queue.borrow().front().unwrap().vk, 54);
+        assert_eq!(live.epoch.get(), epoch);
+        assert!(live.origin.borrow().is_some());
+        doc.locked.set(false);
         doc.scope.set(Some(IS_PASSWORD));
-        assert!(inspect(&ctx, client, false).is_none());
+        assert!(inspect(&ctx, client, false).is_err());
         for vk in [65, 49, 186, 16, 20, 32, 71, 191] {
             let key = WPARAM(vk);
             assert!(!keys.OnTestKeyDown(&ctx, key, LPARAM(0))?.as_bool());
@@ -381,12 +404,13 @@ fn real_tsf_composition_in_middle_of_existing_text() -> Result<()> {
             assert!(!keys.OnKeyUp(&ctx, key, LPARAM(0))?.as_bool());
         }
         assert!(!live.english.get());
+        assert!(live.origin.borrow().is_none());
         assert!(!live.engine.borrow().active());
         assert!(live.pending.get().is_none() && live.queue.borrow().is_empty());
         doc.scope.set(Some(IS_NUMERIC_PIN));
-        assert!(inspect(&ctx, client, true).is_none());
+        assert!(inspect(&ctx, client, true).is_err());
         doc.scope.set(None);
-        assert!(inspect(&ctx, client, false).is_some());
+        assert!(inspect(&ctx, client, false).is_ok());
         drop(keys);
         drop(live);
         let state = crate::service::Tip::test_state();

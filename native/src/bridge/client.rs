@@ -130,13 +130,17 @@ impl Runtime {
         }
     }
 
+    fn detach_idle_worker(&mut self) {
+        if self.remote.as_ref().is_some_and(|s| !s.alive()) && !self.active() {
+            self.disconnect();
+        }
+    }
+
     pub fn prepare(&mut self) {
         if self.active() {
             return;
         }
-        if self.remote.as_ref().is_some_and(|s| !s.alive()) {
-            self.disconnect();
-        }
+        self.detach_idle_worker();
         if self
             .retry
             .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
@@ -317,13 +321,10 @@ impl Runtime {
     }
 
     pub fn refresh_mode(&mut self) {
+        self.detach_idle_worker();
         self.local.refresh_mode();
         if self.remote.is_some() {
-            if !self.active() && self.remote.as_ref().is_some_and(|s| !s.alive()) {
-                self.disconnect();
-            } else {
-                let _ = self.request(REFRESH, 0, POINT::default());
-            }
+            let _ = self.request(REFRESH, 0, POINT::default());
         }
     }
 
@@ -338,6 +339,7 @@ impl Runtime {
     }
 
     pub fn change(&mut self, toggle: fn(&mut Engine)) {
+        self.detach_idle_worker();
         if self.remote.is_some() {
             self.local.refresh_mode();
         }

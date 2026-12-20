@@ -266,6 +266,16 @@ pub struct Key {
     other: bool,
 }
 impl Key {
+    #[cfg(test)]
+    pub(crate) fn test_plain(vk: u16) -> Self {
+        Self {
+            vk,
+            shift: false,
+            ctrl: false,
+            other: false,
+        }
+    }
+
     fn read(w: WPARAM) -> Self {
         let down = |vk| unsafe { GetKeyState(vk) < 0 };
         Self {
@@ -302,16 +312,35 @@ impl Key {
 }
 
 impl Tip_Impl {
-    fn field(&self, ctx: Option<&ITfContext>, locate: bool) -> Option<edit::Field> {
-        let result = if self.state.secure.get() {
-            None
-        } else {
-            ctx.and_then(|c| edit::inspect(c, self.state.client.get(), locate))
-        };
-        if result.is_none() {
-            self.cancel();
+    fn field(&self, ctx: Option<&ITfContext>, key: Key, locate: bool) -> Option<edit::Field> {
+        if let Some(ctx) = ctx.filter(|_| !self.state.secure.get()) {
+            match edit::inspect(ctx, self.state.client.get(), locate) {
+                Ok(field) => return Some(field),
+                Err(e)
+                    if matches!(e.code(), TF_E_LOCKED | TF_E_SYNCHRONOUS)
+                        && self
+                            .state
+                            .origin
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|t| t.matches(ctx)) =>
+                {
+                    if key.shift_key()
+                        || key.toggle()
+                        || key.editor()
+                        || key.width()
+                        || key.vk == 20
+                    {
+                        self.shift.set(false);
+                        return None;
+                    }
+                    return Some(edit::Field { at: None });
+                }
+                Err(_) => {}
+            }
         }
-        result
+        self.cancel();
+        None
     }
 
     fn feedback(&self, field: edit::Field, caps_changed: bool) {
@@ -388,7 +417,7 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
     }
     fn OnTestKeyDown(&self, ctx: Ref<ITfContext>, w: WPARAM, l: LPARAM) -> Result<BOOL> {
         let k = Key::read(w);
-        if self.field(ctx.as_ref(), false).is_none() {
+        if self.field(ctx.as_ref(), k, false).is_none() {
             return Ok(false.into());
         }
         if k.shift_key() {
@@ -419,7 +448,7 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
     }
     fn OnKeyDown(&self, ctx: Ref<ITfContext>, w: WPARAM, l: LPARAM) -> Result<BOOL> {
         let k = Key::read(w);
-        let Some(field) = self.field(ctx.as_ref(), k.width()) else {
+        let Some(field) = self.field(ctx.as_ref(), k, k.width()) else {
             return Ok(false.into());
         };
         if k.vk == 20 {
@@ -484,17 +513,17 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
     fn OnTestKeyUp(&self, ctx: Ref<ITfContext>, w: WPARAM, _: LPARAM) -> Result<BOOL> {
         let k = Key::read(w);
         if k.vk == 20 {
-            if let Some(field) = self.field(ctx.as_ref(), true) {
+            if let Some(field) = self.field(ctx.as_ref(), k, true) {
                 self.feedback(field, true);
             }
             return Ok(false.into());
         }
         let tracked = (k.shift_key() && self.shift.get()) || self.swallow_up.get() == Some(k.vk);
-        Ok((tracked && self.field(ctx.as_ref(), false).is_some()).into())
+        Ok((tracked && self.field(ctx.as_ref(), k, false).is_some()).into())
     }
     fn OnKeyUp(&self, ctx: Ref<ITfContext>, w: WPARAM, _: LPARAM) -> Result<BOOL> {
         let k = Key::read(w);
-        if self.field(ctx.as_ref(), false).is_none() {
+        if self.field(ctx.as_ref(), k, false).is_none() {
             return Ok(false.into());
         }
         if k.shift_key() {
