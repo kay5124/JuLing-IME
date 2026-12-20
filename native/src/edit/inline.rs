@@ -91,9 +91,6 @@ unsafe fn verified_range(
     expected: &[u16],
 ) -> Result<ITfRange> {
     let range = composition.GetRange()?;
-    if protected(&range.GetContext()?, ec, &range) {
-        return Err(TF_E_READONLY.into());
-    }
     if contents(&range, ec, expected.len())? != expected {
         return Err(TF_E_DISCONNECTED.into());
     }
@@ -138,6 +135,9 @@ impl Inline {
     }
 
     pub(super) unsafe fn update(&self, ec: u32, preview: &Preedit) -> Result<ITfRange> {
+        if protected(&self.context, ec, &self.composition.GetRange()?) {
+            return Err(TF_E_READONLY.into());
+        }
         let range = self.owned_range(ec)?;
         let text: Vec<u16> = preview.text.encode_utf16().collect();
         let len = text.len();
@@ -175,7 +175,7 @@ impl Inline {
         }
         let changed = (|| -> Result<()> {
             let range = self.owned_range(ec)?;
-            if let Some(commit) = commit {
+            if let Some(commit) = commit.filter(|_| !protected(&self.context, ec, &range)) {
                 let text: Vec<u16> = commit.encode_utf16().collect();
                 if text != *self.expected.borrow() {
                     range.SetText(ec, 0, &text)?;

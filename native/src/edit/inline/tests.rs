@@ -437,8 +437,16 @@ fn real_tsf_composition_in_middle_of_existing_text() -> Result<()> {
         assert_eq!(String::from_utf16_lossy(&doc.text.borrow()), "前中A国後");
         state.client.set(client);
         step("ㄉ", 1, 1, None)?;
+        doc.scope.set(Some(IS_PASSWORD));
+        assert!(step("大", 1, 1, None).is_err());
         state.reset();
         assert_eq!(String::from_utf16_lossy(&doc.text.borrow()), "前中A国後");
+        doc.scope.set(None);
+        step("ㄉ", 1, 1, None)?;
+        doc.scope.set(Some(IS_PASSWORD));
+        step("", 0, 0, Some("大"))?;
+        assert_eq!(String::from_utf16_lossy(&doc.text.borrow()), "前中A国後");
+        doc.scope.set(None);
         doc.truncate.set(true);
         assert!(step("注音", 2, 2, None).is_err());
         state.reset();
@@ -446,18 +454,38 @@ fn real_tsf_composition_in_middle_of_existing_text() -> Result<()> {
         assert_eq!(String::from_utf16_lossy(&doc.text.borrow()), "前中A国後");
         step("ㄓ", 1, 1, None)?;
         let pending = state.inline.take().unwrap();
+        doc.scope.set(Some(IS_PASSWORD));
         let owner = ctx.cast::<ITfContextOwnerCompositionServices>()?;
         owner.TerminateComposition(None).expect("終止待清除的組字");
         assert!(pending.ended.get());
         pending.cancel(client);
         assert_eq!(String::from_utf16_lossy(&doc.text.borrow()), "前中A国後");
+        doc.scope.set(None);
+        doc.selection.set(TS_SELECTION_ACP {
+            acpStart: 1,
+            acpEnd: 1,
+            ..Default::default()
+        });
+        step("ㄓ", 1, 1, None)?;
+        doc.scope.set(Some(IS_PASSWORD));
+        let composition = state.inline.borrow().as_ref().unwrap().composition.clone();
+        let replace: ITfEditSession = Step(Box::new(move |ec| {
+            composition.GetRange()?.SetText(ec, 0, &[u16::from(b'@')])
+        }))
+        .into();
+        ctx.RequestEditSession(client, &replace, TF_ES_SYNC | TF_ES_READWRITE)?
+            .ok()?;
+        assert_eq!(String::from_utf16_lossy(&doc.text.borrow()), "前@中A国後");
+        state.reset();
+        assert_eq!(String::from_utf16_lossy(&doc.text.borrow()), "前@中A国後");
+        doc.scope.set(None);
         doc.selection.set(TS_SELECTION_ACP {
             acpStart: 1,
             acpEnd: 3,
             ..Default::default()
         });
         assert!(step("ㄊ", 1, 1, None).is_err());
-        check("前中A国後", 1, 3);
+        check("前@中A国後", 1, 3);
         manager.Pop(TF_POPF_ALL)?;
         tm.Deactivate()?;
     }
