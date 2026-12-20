@@ -1,6 +1,6 @@
 //! 候選窗離屏繪製：輸出預乘 alpha 的 32 位元點陣圖，不需要視窗。
 
-use super::view::{Row, View};
+use super::view::{Row, View, GRID_COLUMNS};
 use layout::Layout;
 use std::ffi::c_void;
 use windows::{
@@ -396,6 +396,8 @@ const MIN_WIDTH: i32 = 168;
 const MAX_WIDTH: i32 = 640;
 const MAX_CODE: i32 = 140;
 const MAX_TITLE: i32 = 200;
+/// 並排時每欄至少容得下四個字，否則改放較少欄。
+const MIN_GRID_TEXT: i32 = 72;
 const MAX_HEAD_LINES: usize = 3;
 const SHADOW_DROP: i32 = 4;
 const SHADOW_BLUR: i32 = 14;
@@ -425,17 +427,26 @@ pub fn render(
 ) -> Option<Image> {
     let memory = Memory::new()?;
     let mut max = dp(MAX_WIDTH, dpi).min(limit.cx);
-    // 工作區裝不下時先放寬、再縮小，不切掉後面的候選。
+    let mut columns = GRID_COLUMNS;
+    // 工作區裝不下時先放寬、再縮小，不切掉後面的候選；多欄則先減少欄數，保留反白那一欄。
     loop {
         let fonts = Fonts::new(dpi)?;
-        let layout = Layout::new(view, horizontal, &memory, &fonts, dpi, max);
+        let layout = Layout::new(view, horizontal, &memory, &fonts, dpi, max, columns);
         let height = layout.size.cy;
-        if height <= limit.cy || dpi <= MIN_DPI {
+        if layout.cramped && max < limit.cx {
+            max = limit.cx;
+            continue;
+        }
+        let fewer = layout.cramped && layout.columns > 1;
+        if height <= limit.cy || (dpi <= MIN_DPI && !fewer) {
             return draw(view, &layout, memory, &fonts, palette, dpi);
         }
         if max < limit.cx {
             max = limit.cx;
+        } else if fewer {
+            columns = layout.columns - 1;
         } else {
+            columns = GRID_COLUMNS;
             // 縮小後折行也會變少，每次只縮一點以免縮過頭。
             dpi = (dpi * limit.cy / height)
                 .max(dpi * 7 / 8)
@@ -527,7 +538,8 @@ fn draw(
             .memory
             .text(&fonts.symbol, palette.muted, "⇥", at, DT_LEFT);
     }
-    for (row, item) in view.rows.iter().zip(&layout.items) {
+    for item in &layout.items {
+        let row = &view.rows[item.row];
         let band = RECT {
             left: card.left + d(PAD) + item.area.left,
             top: y + item.area.top,
@@ -612,6 +624,7 @@ fn draw(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::popup::view::tests::grid_text;
     use std::sync::{Mutex, MutexGuard};
 
     const WORDS: &str = "今天天氣很ㄏㄠˇ\n  1. 好\n▶ 2. 郝\n  3. 𡥆\n  4. 很好";
@@ -635,7 +648,8 @@ pub(super) mod tests {
 
     fn layout(text: &str, horizontal: bool, dpi: i32, max: i32) -> Layout {
         let (memory, fonts) = (Memory::new().unwrap(), Fonts::new(dpi).unwrap());
-        Layout::new(&View::parse(text), horizontal, &memory, &fonts, dpi, max)
+        let view = View::parse(text);
+        Layout::new(&view, horizontal, &memory, &fonts, dpi, max, GRID_COLUMNS)
     }
 
     fn has_color(image: &Image, color: u32) -> bool {
@@ -826,6 +840,160 @@ pub(super) mod tests {
         ));
     }
 
+    /// 反白列在點陣圖中的外框。
+    fn selection(image: &Image, palette: &Palette) -> Option<RECT> {
+        let mut found: Option<RECT> = None;
+        for (index, pixel) in image.canvas.pixels().iter().enumerate() {
+            if pixel & 0xff_ffff == palette.select {
+                let (x, y) = (
+                    index as i32 % image.size().cx,
+                    index as i32 / image.size().cx,
+                );
+                let area = found.get_or_insert(RECT {
+                    left: x,
+                    top: y,
+                    right: x + 1,
+                    bottom: y + 1,
+                });
+                area.left = area.left.min(x);
+                area.right = area.right.max(x + 1);
+                area.bottom = y + 1;
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn grid_flows_down_then_right_in_aligned_columns() {
+        let _guard = serial();
+        for dpi in [96, 144, 192, 288] {
+            for (count, columns) in [(1, 1), (9, 1), (10, 2), (18, 2), (20, 3), (27, 3)] {
+                for horizontal in [false, true] {
+                    let max = dp(MAX_WIDTH, dpi);
+                    let layout = layout(&grid_text("今天ㄊ", count, 0), horizontal, dpi, max);
+                    let areas: Vec<_> = layout.items.iter().map(|item| item.area).collect();
+                    assert_eq!(areas.len(), count);
+                    for (index, area) in areas.iter().enumerate() {
+                        let (column, row) = (index / 9, index % 9);
+                        assert_eq!(area.left, areas[column * 9].left);
+                        assert_eq!(area.right, areas[column * 9].right);
+                        assert_eq!((area.top, area.bottom), (areas[row].top, areas[row].bottom));
+                        assert!(column == 0 || area.left >= areas[index - 9].right);
+                        assert!(row == 0 || area.top == areas[index - 1].bottom);
+                    }
+                    assert_eq!(areas[0].left, 0);
+                    let right = layout.size.cx - 2 * dp(PAD, dpi);
+                    assert_eq!(areas[(columns - 1) * 9].right, right);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn grid_draws_numbers_only_in_the_selected_column() {
+        let _guard = serial();
+        for palette in [LIGHT, DARK] {
+            for dpi in [96, 144, 192] {
+                for selected in [2, 13, 26] {
+                    let text = grid_text("今天ㄊ", 27, selected);
+                    let d = |v| dp(v, dpi);
+                    let areas = layout(&text, false, dpi, d(MAX_WIDTH)).items;
+                    let image = image(&text, &palette, dpi, SCREEN);
+                    let (width, card) = (image.size().cx, image.card);
+                    let first = card.top + d(PAD) + d(LINE) + d(RULE);
+                    let ink = |area: RECT, from: i32, to: i32| {
+                        let left = card.left + d(PAD) + area.left;
+                        let y = first + area.top + d(ROW_PAD)..first + area.bottom - d(ROW_PAD);
+                        let pixels = image.canvas.pixels();
+                        let corner = pixels[(y.start * width + left + d(2)) as usize];
+                        y.flat_map(|y| (left + from..left + to).map(move |x| (x, y)))
+                            .any(|(x, y)| pixels[(y * width + x) as usize] != corner)
+                    };
+                    for (index, item) in areas.iter().enumerate() {
+                        let numbered = ink(item.area, d(INSET), d(INSET + NUMBER - 2));
+                        assert_eq!(numbered, index / 9 == selected / 9, "{index} at {dpi}");
+                        let title = d(INSET + NUMBER);
+                        assert!(ink(item.area, title, title + d(18)));
+                    }
+                    let band = selection(&image, &palette).unwrap();
+                    let area = areas[selected].area;
+                    let left = card.left + d(PAD);
+                    let expected = RECT {
+                        left: left + area.left,
+                        top: first + area.top,
+                        right: left + area.right,
+                        bottom: first + area.bottom,
+                    };
+                    assert_eq!(band, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn grid_never_moves_while_the_selection_changes_column() {
+        let _guard = serial();
+        let areas = |selected| -> Vec<RECT> {
+            let items = layout(&grid_text("今天ㄊ", 27, selected), false, 96, 640).items;
+            items.iter().map(|item| item.area).collect()
+        };
+        assert_eq!(areas(0), areas(10));
+        assert_eq!(areas(0), areas(26));
+    }
+
+    #[test]
+    fn grid_selection_stays_visible_on_small_screens_and_with_long_words() {
+        let _guard = serial();
+        for (dpi, limit) in [
+            (96, SCREEN),
+            (288, SCREEN),
+            (192, SIZE { cx: 800, cy: 600 }),
+            (288, SIZE { cx: 360, cy: 900 }),
+            (480, SIZE { cx: 640, cy: 480 }),
+        ] {
+            for length in [0, 4, 12, 90] {
+                let long = "長".repeat(length) + "字";
+                for selected in [0, 8, 9, 17, 18, 26] {
+                    let text = grid_text("今天ㄊ", 27, selected).replace('字', &long) + "\n提示";
+                    let image = image(&text, &LIGHT, dpi, limit);
+                    let card = image.card;
+                    assert!(card.right - card.left <= limit.cx);
+                    assert!(card.bottom - card.top <= limit.cy);
+                    let band = selection(&image, &LIGHT).expect("selection is drawn");
+                    assert!(band.left >= card.left && band.right <= card.right);
+                    assert!(band.top >= card.top && band.bottom <= card.bottom);
+                    assert!(has_color(&image, LIGHT.on_select));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn grid_uses_the_whole_screen_before_wrapping_a_word() {
+        let _guard = serial();
+        let text = grid_text("", 27, 0).replace('字', &"長".repeat(14));
+        let image = image(&text, &LIGHT, 96, SCREEN);
+        assert!(image.card.right - image.card.left > MAX_WIDTH);
+        let height = 2 * PAD + 9 * (LINE + ROW_PAD);
+        assert_eq!(image.card.bottom - image.card.top, height);
+    }
+
+    #[test]
+    fn grid_without_room_for_every_column_keeps_the_selected_one() {
+        let _guard = serial();
+        for selected in [0, 12, 26] {
+            let text = grid_text("", 27, selected).replace('字', "很長的候選詞");
+            let items = layout(&text, false, 96, 168).items;
+            let titles: String = items.iter().flat_map(|item| item.lines.clone()).collect();
+            let first = selected / 9 * 9;
+            let expected: String = (first..first + 9)
+                .map(|index| format!("很長的候選詞{index}"))
+                .collect();
+            assert_eq!(titles, expected);
+            assert!(items.iter().all(|item| item.area.right <= 168 - 2 * PAD));
+        }
+    }
+
     #[test]
     fn phrases_stay_vertical() {
         let _guard = serial();
@@ -892,7 +1060,15 @@ pub(super) mod tests {
             ("contrast", Palette::contrast(), 0x808080),
         ] {
             let wrapped = format!("⇥ {}\n⇥ 你好嗎", "今天天氣很好".repeat(9));
+            let mut grid = grid_text("今天的ㄕˋ", 27, 12) + "\n";
+            let chars = "是事市式室世士視識試適釋勢示氏飾逝嗜拭誓恃軾仕柿侍噬弒";
+            for (index, c) in chars.chars().enumerate() {
+                grid = grid.replace(&format!("字{index}\n"), &format!("{c}\n"));
+            }
+            let grid_long = grid_text("今天ㄊ", 22, 19).replace('字', "較長的候選詞語");
             for (name, text, horizontal) in [
+                ("grid", grid.trim_end(), false),
+                ("grid-long", &grid_long, false),
                 ("words", WORDS, false),
                 ("words-horizontal", WORDS, true),
                 ("passive", PASSIVE, false),

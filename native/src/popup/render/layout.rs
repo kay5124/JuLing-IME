@@ -1,6 +1,7 @@
-//! 候選窗版面：直排或橫排，裝不下的文字折行。
+//! 候選窗版面：直排、橫排或多欄，裝不下的文字折行。
 
 use super::*;
+use crate::popup::view::GRID_ROWS;
 
 /// 逐字折行，不省略任何字。
 fn wrap(memory: &Memory, font: &Font, text: &str, width: i32) -> Vec<String> {
@@ -29,8 +30,112 @@ pub fn wrap_head(memory: &Memory, font: &Font, text: &str, width: i32) -> Vec<St
 
 /// 一個候選；座標相對於候選區左上角。
 pub struct Item {
+    /// 在 `View::rows` 的位置，多欄放不下時不會從 0 開始。
+    pub row: usize,
     pub area: RECT,
     pub lines: Vec<String>,
+}
+
+struct Grid {
+    items: Vec<Item>,
+    first: usize,
+    columns: usize,
+    cramped: bool,
+}
+
+/// 較窄的欄先拿足所需寬度，剩下的由較寬的欄平分。
+fn widest_column(widths: &[i32], room: i32) -> i32 {
+    let mut widths = widths.to_vec();
+    widths.sort_unstable();
+    let mut room = room;
+    for (index, &width) in widths.iter().enumerate() {
+        let share = room / (widths.len() - index) as i32;
+        if width > share {
+            return share;
+        }
+        room -= width;
+    }
+    i32::MAX
+}
+
+impl Grid {
+    /// `frame` 是每欄除了候選字以外的寬度。
+    fn new(
+        view: &View,
+        memory: &Memory,
+        font: &Font,
+        dpi: i32,
+        inner: i32,
+        frame: i32,
+        columns: usize,
+    ) -> Self {
+        let natural: Vec<i32> = view
+            .rows
+            .chunks(GRID_ROWS)
+            .map(|rows| {
+                let widths = rows.iter().map(|row| memory.width(font, &row.title));
+                widths.max().unwrap_or(0)
+            })
+            .collect();
+        let total = natural.len();
+        let selected = view.selected_column().unwrap_or(0);
+        let mut columns = columns.clamp(1, total);
+        let (first, cap) = loop {
+            let first = (selected + 1).saturating_sub(columns);
+            let room = inner - columns as i32 * frame;
+            let cap = widest_column(&natural[first..first + columns], room);
+            if columns == 1 || cap >= dp(MIN_GRID_TEXT, dpi) {
+                break (first, cap.max(1));
+            }
+            columns -= 1;
+        };
+
+        let start = first * GRID_ROWS;
+        let end = (start + columns * GRID_ROWS).min(view.rows.len());
+        let mut items = Vec::with_capacity(end - start);
+        let mut left = 0;
+        for (column, width) in natural.iter().enumerate().skip(first).take(columns) {
+            let right = left + frame + width.min(&cap);
+            let rows = column * GRID_ROWS..((column + 1) * GRID_ROWS).min(end);
+            items.extend(rows.map(|row| Item {
+                row,
+                area: RECT {
+                    left,
+                    right,
+                    ..Default::default()
+                },
+                lines: wrap(memory, font, &view.rows[row].title, cap),
+            }));
+            left = right;
+        }
+        let mut top = 0;
+        for row in 0..GRID_ROWS {
+            let beside = || (row..items.len()).step_by(GRID_ROWS);
+            let Some(lines) = beside().map(|index| items[index].lines.len()).max() else {
+                break;
+            };
+            let bottom = top + lines as i32 * dp(LINE, dpi) + dp(ROW_PAD, dpi);
+            for index in beside() {
+                (items[index].area.top, items[index].area.bottom) = (top, bottom);
+            }
+            top = bottom;
+        }
+        Self {
+            items,
+            first,
+            columns,
+            cramped: columns < total || cap < i32::MAX,
+        }
+    }
+
+    fn spread(&self, items: &mut [Item], extra: i32) {
+        let shift = |column: usize| extra * column as i32 / self.columns as i32;
+        for item in items {
+            let column = item.row / GRID_ROWS - self.first;
+            item.area.left += shift(column);
+            item.area.right += shift(column + 1);
+        }
+    }
 }
 
 pub struct Layout {
@@ -44,6 +149,9 @@ pub struct Layout {
     pub preview: i32,
     pub rows_height: i32,
     pub size: SIZE,
+    pub columns: usize,
+    /// 多欄排列有折行或少放了欄，加寬或減少欄數可能改善。
+    pub cramped: bool,
 }
 
 impl Layout {
@@ -54,6 +162,7 @@ impl Layout {
         fonts: &Fonts,
         dpi: i32,
         max: i32,
+        columns: usize,
     ) -> Self {
         let d = |value| dp(value, dpi);
         let widest = |font: &Font, pick: &dyn Fn(&Row) -> &String| {
@@ -66,7 +175,8 @@ impl Layout {
         };
         let spaced = |width: i32| if width > 0 { width + d(GAP) } else { 0 };
         let phrases = view.is_phrases();
-        let horizontal = horizontal && !phrases;
+        let multiple = view.grid && !view.rows.is_empty();
+        let horizontal = horizontal && !phrases && !multiple;
 
         let inner = max - 2 * d(PAD);
         let content = (inner - 2 * d(INSET)).max(1);
@@ -101,7 +211,17 @@ impl Layout {
 
         let (mut x, mut y, mut bottom, mut used) = (lead, 0, 0, 0);
         let mut items = Vec::with_capacity(view.rows.len());
-        for row in &view.rows {
+        let mut grid = multiple.then(|| {
+            let frame = 2 * d(INSET) + number;
+            Grid::new(view, memory, &fonts.main, dpi, inner, frame, columns)
+        });
+        if let Some(grid) = &mut grid {
+            items = std::mem::take(&mut grid.items);
+            used = items.iter().map(|item| item.area.right).max().unwrap_or(0);
+            bottom = items.iter().map(|item| item.area.bottom).max().unwrap_or(0);
+        }
+        let flowing = if multiple { &[] } else { &view.rows[..] };
+        for (index, row) in flowing.iter().enumerate() {
             let (lines, text) = if phrases {
                 (vec![row.title.clone()], code + title + preview)
             } else {
@@ -123,7 +243,11 @@ impl Layout {
             x = area.right;
             bottom = bottom.max(area.bottom);
             used = used.max(area.right);
-            items.push(Item { area, lines });
+            items.push(Item {
+                row: index,
+                area,
+                lines,
+            });
         }
 
         let texts = (widest_line(&fonts.main, &head) + hint).max(widest_line(&fonts.small, &note));
@@ -135,7 +259,9 @@ impl Layout {
         let width = (used.max(texts + 2 * d(INSET)) + 2 * d(PAD))
             .max(least)
             .min(max);
-        if !horizontal {
+        if let Some(grid) = &grid {
+            grid.spread(&mut items, width - 2 * d(PAD) - used);
+        } else if !horizontal {
             for item in &mut items {
                 item.area.right = width - 2 * d(PAD);
             }
@@ -159,6 +285,8 @@ impl Layout {
                 cx: width,
                 cy: height,
             },
+            columns: grid.as_ref().map_or(1, |grid| grid.columns),
+            cramped: grid.is_some_and(|grid| grid.cramped),
         }
     }
 }
