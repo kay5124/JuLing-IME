@@ -4,10 +4,10 @@ const MAX_LINES: usize = 14;
 const MAX_CHARS: usize = 96;
 /// 引擎替每個自動候選加上的行首記號。
 const PASSIVE: &str = "⇥ ";
-/// 引擎展開多欄時，在第一個候選前加上的一整行。
+/// 引擎展開多組候選時，在第一個候選前加上的一整行。
 const GRID: &str = "\u{1e}GRID";
-pub const GRID_ROWS: usize = 9;
-pub const GRID_COLUMNS: usize = 3;
+pub const GROUP_LEN: usize = 9;
+pub const MAX_GROUPS: usize = 3;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Row {
@@ -26,7 +26,7 @@ pub struct View {
     pub note: String,
     /// 自動候選：只供參考，尚未進入挑選。
     pub passive: bool,
-    /// 每欄 `GRID_ROWS` 列、由上往下再往右排。
+    /// 每 `GROUP_LEN` 個候選一組：直排時一組一欄，橫排時一組一列。
     pub grid: bool,
 }
 
@@ -40,7 +40,7 @@ impl View {
             }
             if line == GRID && view.rows.is_empty() {
                 view.grid = true;
-                limit = MAX_LINES + GRID_ROWS * (GRID_COLUMNS - 1) + 1;
+                limit = MAX_LINES + GROUP_LEN * (MAX_GROUPS - 1) + 1;
                 continue;
             }
             let line: String = line
@@ -66,26 +66,26 @@ impl View {
             }
         }
         if view.grid {
-            view.number_selected_column();
+            view.number_selected_group();
         }
         view
     }
 
-    fn number_selected_column(&mut self) {
-        self.rows.truncate(GRID_ROWS * GRID_COLUMNS);
-        let selected = self.selected_column();
+    fn number_selected_group(&mut self) {
+        self.rows.truncate(GROUP_LEN * MAX_GROUPS);
+        let selected = self.selected_group();
         for (index, row) in self.rows.iter_mut().enumerate() {
-            row.number = if Some(index / GRID_ROWS) == selected {
-                (index % GRID_ROWS + 1).to_string()
+            row.number = if Some(index / GROUP_LEN) == selected {
+                (index % GROUP_LEN + 1).to_string()
             } else {
                 String::new()
             };
         }
     }
 
-    pub fn selected_column(&self) -> Option<usize> {
+    pub fn selected_group(&self) -> Option<usize> {
         let selected = self.rows.iter().position(|row| row.selected);
-        selected.map(|index| index / GRID_ROWS)
+        selected.map(|index| index / GROUP_LEN)
     }
 
     pub fn is_phrases(&self) -> bool {

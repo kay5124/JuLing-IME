@@ -1,6 +1,6 @@
 //! 候選窗離屏繪製：輸出預乘 alpha 的 32 位元點陣圖，不需要視窗。
 
-use super::view::{Row, View, GRID_COLUMNS};
+use super::view::{Row, View, MAX_GROUPS};
 use layout::Layout;
 use std::ffi::c_void;
 use windows::{
@@ -396,7 +396,7 @@ const MIN_WIDTH: i32 = 168;
 const MAX_WIDTH: i32 = 640;
 const MAX_CODE: i32 = 140;
 const MAX_TITLE: i32 = 200;
-/// 並排時每欄至少容得下四個字，否則改放較少欄。
+/// 並排時每欄至少容得下四個字，否則改放較少欄；本來就更短的欄不受限。
 const MIN_GRID_TEXT: i32 = 72;
 const MAX_HEAD_LINES: usize = 3;
 const SHADOW_DROP: i32 = 4;
@@ -427,26 +427,26 @@ pub fn render(
 ) -> Option<Image> {
     let memory = Memory::new()?;
     let mut max = dp(MAX_WIDTH, dpi).min(limit.cx);
-    let mut columns = GRID_COLUMNS;
-    // 工作區裝不下時先放寬、再縮小，不切掉後面的候選；多欄則先減少欄數，保留反白那一欄。
+    let mut groups = MAX_GROUPS;
+    // 工作區裝不下時先放寬、再縮小，不切掉後面的候選；多組則先減少組數，保留反白那一組。
     loop {
         let fonts = Fonts::new(dpi)?;
-        let layout = Layout::new(view, horizontal, &memory, &fonts, dpi, max, columns);
+        let layout = Layout::new(view, horizontal, &memory, &fonts, dpi, max, groups);
         let height = layout.size.cy;
         if layout.cramped && max < limit.cx {
             max = limit.cx;
             continue;
         }
-        let fewer = layout.cramped && layout.columns > 1;
+        let fewer = layout.cramped && layout.groups > 1;
         if height <= limit.cy || (dpi <= MIN_DPI && !fewer) {
             return draw(view, &layout, memory, &fonts, palette, dpi);
         }
         if max < limit.cx {
             max = limit.cx;
         } else if fewer {
-            columns = layout.columns - 1;
+            groups = layout.groups - 1;
         } else {
-            columns = GRID_COLUMNS;
+            groups = MAX_GROUPS;
             // 縮小後折行也會變少，每次只縮一點以免縮過頭。
             dpi = (dpi * limit.cy / height)
                 .max(dpi * 7 / 8)
@@ -649,7 +649,7 @@ pub(super) mod tests {
     fn layout(text: &str, horizontal: bool, dpi: i32, max: i32) -> Layout {
         let (memory, fonts) = (Memory::new().unwrap(), Fonts::new(dpi).unwrap());
         let view = View::parse(text);
-        Layout::new(&view, horizontal, &memory, &fonts, dpi, max, GRID_COLUMNS)
+        Layout::new(&view, horizontal, &memory, &fonts, dpi, max, MAX_GROUPS)
     }
 
     fn has_color(image: &Image, color: u32) -> bool {
@@ -868,37 +868,69 @@ pub(super) mod tests {
         let _guard = serial();
         for dpi in [96, 144, 192, 288] {
             for (count, columns) in [(1, 1), (9, 1), (10, 2), (18, 2), (20, 3), (27, 3)] {
-                for horizontal in [false, true] {
-                    let max = dp(MAX_WIDTH, dpi);
-                    let layout = layout(&grid_text("今天ㄊ", count, 0), horizontal, dpi, max);
-                    let areas: Vec<_> = layout.items.iter().map(|item| item.area).collect();
-                    assert_eq!(areas.len(), count);
-                    for (index, area) in areas.iter().enumerate() {
-                        let (column, row) = (index / 9, index % 9);
-                        assert_eq!(area.left, areas[column * 9].left);
-                        assert_eq!(area.right, areas[column * 9].right);
-                        assert_eq!((area.top, area.bottom), (areas[row].top, areas[row].bottom));
-                        assert!(column == 0 || area.left >= areas[index - 9].right);
-                        assert!(row == 0 || area.top == areas[index - 1].bottom);
-                    }
-                    assert_eq!(areas[0].left, 0);
-                    let right = layout.size.cx - 2 * dp(PAD, dpi);
-                    assert_eq!(areas[(columns - 1) * 9].right, right);
+                let max = dp(MAX_WIDTH, dpi);
+                let layout = layout(&grid_text("今天ㄊ", count, 0), false, dpi, max);
+                let areas: Vec<_> = layout.items.iter().map(|item| item.area).collect();
+                assert_eq!(areas.len(), count);
+                for (index, area) in areas.iter().enumerate() {
+                    let (column, row) = (index / 9, index % 9);
+                    assert_eq!(area.left, areas[column * 9].left);
+                    assert_eq!(area.right, areas[column * 9].right);
+                    assert_eq!((area.top, area.bottom), (areas[row].top, areas[row].bottom));
+                    assert!(column == 0 || area.left >= areas[index - 9].right);
+                    assert!(row == 0 || area.top == areas[index - 1].bottom);
                 }
+                assert_eq!(areas[0].left, 0);
+                let right = layout.size.cx - 2 * dp(PAD, dpi);
+                assert_eq!(areas[(columns - 1) * 9].right, right);
             }
         }
     }
 
     #[test]
-    fn grid_draws_numbers_only_in_the_selected_column() {
+    fn horizontal_grid_flows_right_then_down_in_aligned_rows() {
         let _guard = serial();
-        for palette in [LIGHT, DARK] {
+        for dpi in [96, 144, 192, 288] {
+            for count in [1, 9, 10, 18, 20, 27] {
+                let max = dp(MAX_WIDTH, dpi);
+                let single_characters = (0..count)
+                    .rev()
+                    .fold(grid_text("今天ㄊ", count, 0), |text, index| {
+                        text.replace(&format!("字{index}"), "字")
+                    });
+                let layout = layout(&single_characters, true, dpi, max);
+                let areas: Vec<_> = layout.items.iter().map(|item| item.area).collect();
+                assert_eq!(areas.len(), count);
+                for (index, area) in areas.iter().enumerate() {
+                    let (row, column) = (index / 9, index % 9);
+                    assert_eq!(layout.items[index].row, index);
+                    assert_eq!(layout.items[index].lines.len(), 1);
+                    assert_eq!(
+                        (area.left, area.right),
+                        (areas[column].left, areas[column].right)
+                    );
+                    let height = dp(LINE, dpi) + dp(ROW_PAD, dpi);
+                    assert_eq!(area.top, row as i32 * height);
+                    assert!(column == 0 || area.left == areas[index - 1].right);
+                }
+                assert_eq!(areas[0].left, 0);
+                assert!(layout.size.cx <= max);
+            }
+        }
+    }
+
+    #[test]
+    fn grid_draws_numbers_only_in_the_selected_group() {
+        let _guard = serial();
+        for (palette, horizontal) in [(LIGHT, false), (DARK, false), (LIGHT, true), (DARK, true)] {
             for dpi in [96, 144, 192] {
                 for selected in [2, 13, 26] {
                     let text = grid_text("今天ㄊ", 27, selected);
                     let d = |v| dp(v, dpi);
-                    let areas = layout(&text, false, dpi, d(MAX_WIDTH)).items;
-                    let image = image(&text, &palette, dpi, SCREEN);
+                    let max = if horizontal { SCREEN.cx } else { d(MAX_WIDTH) };
+                    let layout = layout(&text, horizontal, dpi, max);
+                    let (areas, number) = (&layout.items, layout.number);
+                    let image = arranged(&text, horizontal, &palette, dpi, SCREEN);
                     let (width, card) = (image.size().cx, image.card);
                     let first = card.top + d(PAD) + d(LINE) + d(RULE);
                     let ink = |area: RECT, from: i32, to: i32| {
@@ -910,9 +942,9 @@ pub(super) mod tests {
                             .any(|(x, y)| pixels[(y * width + x) as usize] != corner)
                     };
                     for (index, item) in areas.iter().enumerate() {
-                        let numbered = ink(item.area, d(INSET), d(INSET + NUMBER - 2));
+                        let numbered = ink(item.area, d(INSET), d(INSET) + number - d(2));
                         assert_eq!(numbered, index / 9 == selected / 9, "{index} at {dpi}");
-                        let title = d(INSET + NUMBER);
+                        let title = d(INSET) + number;
                         assert!(ink(item.area, title, title + d(18)));
                     }
                     let band = selection(&image, &palette).unwrap();
@@ -931,14 +963,26 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn grid_never_moves_while_the_selection_changes_column() {
+    fn grid_never_moves_while_the_selection_changes_group() {
         let _guard = serial();
-        let areas = |selected| -> Vec<RECT> {
-            let items = layout(&grid_text("今天ㄊ", 27, selected), false, 96, 640).items;
-            items.iter().map(|item| item.area).collect()
-        };
-        assert_eq!(areas(0), areas(10));
-        assert_eq!(areas(0), areas(26));
+        for (horizontal, max) in [(false, MAX_WIDTH), (true, MAX_WIDTH), (true, 360)] {
+            for dpi in [96, 144, 288] {
+                for word in ["字1\n", "很長的候選詞\n"] {
+                    let last_group_has_one = 19;
+                    let shape = |selected| {
+                        let text = grid_text("今天ㄊ", last_group_has_one, selected);
+                        let text = text.replace("字1\n", word);
+                        let layout = layout(&text, horizontal, dpi, dp(max, dpi));
+                        let areas: Vec<_> = layout.items.iter().map(|item| item.area).collect();
+                        assert_eq!(areas.len(), last_group_has_one);
+                        (areas, layout.number, layout.size)
+                    };
+                    for selected in [8, 10, 18] {
+                        assert_eq!(shape(0), shape(selected));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -953,9 +997,12 @@ pub(super) mod tests {
         ] {
             for length in [0, 4, 12, 90] {
                 let long = "長".repeat(length) + "字";
-                for selected in [0, 8, 9, 17, 18, 26] {
+                for (selected, horizontal) in [0, 8, 9, 17, 18, 26]
+                    .iter()
+                    .flat_map(|&selected| [(selected, false), (selected, true)])
+                {
                     let text = grid_text("今天ㄊ", 27, selected).replace('字', &long) + "\n提示";
-                    let image = image(&text, &LIGHT, dpi, limit);
+                    let image = arranged(&text, horizontal, &LIGHT, dpi, limit);
                     let card = image.card;
                     assert!(card.right - card.left <= limit.cx);
                     assert!(card.bottom - card.top <= limit.cy);
@@ -991,6 +1038,63 @@ pub(super) mod tests {
                 .collect();
             assert_eq!(titles, expected);
             assert!(items.iter().all(|item| item.area.right <= 168 - 2 * PAD));
+        }
+    }
+
+    #[test]
+    fn horizontal_grid_folds_each_group_when_nine_do_not_fit() {
+        let _guard = serial();
+        for (dpi, max, word) in [
+            (96, 168, "很長的候選詞"),
+            (96, 360, "候選"),
+            (288, 1080, "字"),
+            (288, 360, "字"),
+        ] {
+            let text = grid_text("", 27, 12).replace('字', word);
+            let items = layout(&text, true, dpi, max).items;
+            assert_eq!(items.len(), 27);
+            for (index, item) in items.iter().enumerate() {
+                assert_eq!(item.lines.concat(), format!("{word}{index}"));
+                assert!(item.area.right <= max - 2 * dp(PAD, dpi));
+                if index == 0 {
+                    continue;
+                }
+                let before = items[index - 1].area;
+                if item.area.left == 0 {
+                    assert_eq!(item.area.top, before.bottom);
+                } else {
+                    assert!(index % 9 != 0, "每組從新的一行開始");
+                    assert_eq!((item.area.left, item.area.top), (before.right, before.top));
+                }
+                if index >= 9 {
+                    let above = items[index - 9].area;
+                    assert_eq!((item.area.left, item.area.right), (above.left, above.right));
+                }
+            }
+            assert!(items[8].area.top > 0);
+        }
+    }
+
+    #[test]
+    fn horizontal_grid_drops_other_groups_before_shrinking_the_selected_one() {
+        let _guard = serial();
+        let (dpi, limit) = (288, SIZE { cx: 480, cy: 900 });
+        for selected in [0, 8, 12, 26] {
+            let image = arranged(&grid_text("今", 27, selected), true, &LIGHT, dpi, limit);
+            assert!(image.card.bottom - image.card.top <= limit.cy);
+            let band = selection(&image, &LIGHT).expect("selection is drawn");
+            assert_eq!(band.bottom - band.top, dp(LINE, dpi) + dp(ROW_PAD, dpi));
+        }
+        let (memory, fonts) = (Memory::new().unwrap(), Fonts::new(96).unwrap());
+        for selected in [0, 12, 26] {
+            let view = View::parse(&grid_text("", 27, selected));
+            for groups in [1, 2] {
+                let layout = Layout::new(&view, true, &memory, &fonts, 96, 640, groups);
+                let rows: Vec<_> = layout.items.iter().map(|item| item.row).collect();
+                let first = (selected / 9 + 1_usize).saturating_sub(groups) * 9;
+                assert_eq!(rows, (first..first + groups * 9).collect::<Vec<_>>());
+                assert_eq!(layout.items[0].area.top, 0);
+            }
         }
     }
 
@@ -1069,6 +1173,8 @@ pub(super) mod tests {
             for (name, text, horizontal) in [
                 ("grid", grid.trim_end(), false),
                 ("grid-long", &grid_long, false),
+                ("grid-horizontal", grid.trim_end(), true),
+                ("grid-horizontal-long", &grid_long, true),
                 ("words", WORDS, false),
                 ("words-horizontal", WORDS, true),
                 ("passive", PASSIVE, false),

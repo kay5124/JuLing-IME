@@ -1,7 +1,7 @@
-//! 候選窗版面：直排、橫排或多欄，裝不下的文字折行。
+//! 候選窗版面：直排、橫排，展開時多欄或多列，裝不下的文字折行。
 
 use super::*;
-use crate::popup::view::GRID_ROWS;
+use crate::popup::view::GROUP_LEN;
 
 /// 逐字折行，不省略任何字。
 fn wrap(memory: &Memory, font: &Font, text: &str, width: i32) -> Vec<String> {
@@ -30,7 +30,7 @@ pub fn wrap_head(memory: &Memory, font: &Font, text: &str, width: i32) -> Vec<St
 
 /// 一個候選；座標相對於候選區左上角。
 pub struct Item {
-    /// 在 `View::rows` 的位置，多欄放不下時不會從 0 開始。
+    /// 在 `View::rows` 的位置，多組放不下時不會從 0 開始。
     pub row: usize,
     pub area: RECT,
     pub lines: Vec<String>,
@@ -39,7 +39,7 @@ pub struct Item {
 struct Grid {
     items: Vec<Item>,
     first: usize,
-    columns: usize,
+    groups: usize,
     cramped: bool,
 }
 
@@ -59,8 +59,75 @@ fn widest_column(widths: &[i32], room: i32) -> i32 {
 }
 
 impl Grid {
-    /// `frame` 是每欄除了候選字以外的寬度。
-    fn new(
+    /// 每組一列，各列同一個位置對齊；放不下整組時，每組折成幾行，順序不變。
+    fn across(
+        view: &View,
+        memory: &Memory,
+        font: &Font,
+        dpi: i32,
+        inner: i32,
+        frame: i32,
+        groups: usize,
+    ) -> Self {
+        let widths = view.rows.iter().map(|row| memory.width(font, &row.title));
+        let natural: Vec<i32> = widths.collect();
+        let longest = natural.len().min(GROUP_LEN);
+        let mut folds = 1;
+        // 欄寬取自所有組，反白移到別組時才不會變動。
+        let (widths, cap) = loop {
+            let mut widths = vec![0; longest.div_ceil(folds)];
+            for (index, &width) in natural.iter().enumerate() {
+                let column = index % GROUP_LEN % widths.len();
+                widths[column] = width.max(widths[column]);
+            }
+            let cap = widest_column(&widths, inner - widths.len() as i32 * frame);
+            if widths.len() == 1 || cap >= dp(MIN_GRID_TEXT, dpi) {
+                break (widths, cap.max(1));
+            }
+            folds += 1;
+        };
+
+        let total = natural.len().div_ceil(GROUP_LEN);
+        let groups = groups.clamp(1, total);
+        let first = (view.selected_group().unwrap_or(0) + 1).saturating_sub(groups);
+        let mut items = Vec::with_capacity(groups * GROUP_LEN);
+        let mut top = 0;
+        let shown = view.rows.chunks(GROUP_LEN).enumerate();
+        for (group, rows) in shown.skip(first).take(groups) {
+            for (fold, rows) in rows.chunks(widths.len()).enumerate() {
+                let start = group * GROUP_LEN + fold * widths.len();
+                let wrapped = rows.iter().map(|row| wrap(memory, font, &row.title, cap));
+                let wrapped: Vec<_> = wrapped.collect();
+                let lines = wrapped.iter().map(Vec::len).max().unwrap_or(1);
+                let bottom = top + lines as i32 * dp(LINE, dpi) + dp(ROW_PAD, dpi);
+                let mut left = 0;
+                for (column, lines) in wrapped.into_iter().enumerate() {
+                    let right = left + frame + widths[column].min(cap);
+                    items.push(Item {
+                        row: start + column,
+                        area: RECT {
+                            left,
+                            top,
+                            right,
+                            bottom,
+                        },
+                        lines,
+                    });
+                    left = right;
+                }
+                top = bottom;
+            }
+        }
+        Self {
+            items,
+            first,
+            groups,
+            cramped: groups < total || folds > 1 || cap < i32::MAX,
+        }
+    }
+
+    /// 每組一欄；`frame` 是每欄除了候選字以外的寬度。
+    fn down(
         view: &View,
         memory: &Memory,
         font: &Font,
@@ -71,14 +138,14 @@ impl Grid {
     ) -> Self {
         let natural: Vec<i32> = view
             .rows
-            .chunks(GRID_ROWS)
+            .chunks(GROUP_LEN)
             .map(|rows| {
                 let widths = rows.iter().map(|row| memory.width(font, &row.title));
                 widths.max().unwrap_or(0)
             })
             .collect();
         let total = natural.len();
-        let selected = view.selected_column().unwrap_or(0);
+        let selected = view.selected_group().unwrap_or(0);
         let mut columns = columns.clamp(1, total);
         let (first, cap) = loop {
             let first = (selected + 1).saturating_sub(columns);
@@ -90,13 +157,13 @@ impl Grid {
             columns -= 1;
         };
 
-        let start = first * GRID_ROWS;
-        let end = (start + columns * GRID_ROWS).min(view.rows.len());
+        let start = first * GROUP_LEN;
+        let end = (start + columns * GROUP_LEN).min(view.rows.len());
         let mut items = Vec::with_capacity(end - start);
         let mut left = 0;
         for (column, width) in natural.iter().enumerate().skip(first).take(columns) {
             let right = left + frame + width.min(&cap);
-            let rows = column * GRID_ROWS..((column + 1) * GRID_ROWS).min(end);
+            let rows = column * GROUP_LEN..((column + 1) * GROUP_LEN).min(end);
             items.extend(rows.map(|row| Item {
                 row,
                 area: RECT {
@@ -109,8 +176,8 @@ impl Grid {
             left = right;
         }
         let mut top = 0;
-        for row in 0..GRID_ROWS {
-            let beside = || (row..items.len()).step_by(GRID_ROWS);
+        for row in 0..GROUP_LEN {
+            let beside = || (row..items.len()).step_by(GROUP_LEN);
             let Some(lines) = beside().map(|index| items[index].lines.len()).max() else {
                 break;
             };
@@ -123,15 +190,15 @@ impl Grid {
         Self {
             items,
             first,
-            columns,
+            groups: columns,
             cramped: columns < total || cap < i32::MAX,
         }
     }
 
-    fn spread(&self, items: &mut [Item], extra: i32) {
-        let shift = |column: usize| extra * column as i32 / self.columns as i32;
+    fn spread_columns(&self, items: &mut [Item], extra: i32) {
+        let shift = |column: usize| extra * column as i32 / self.groups as i32;
         for item in items {
-            let column = item.row / GRID_ROWS - self.first;
+            let column = item.row / GROUP_LEN - self.first;
             item.area.left += shift(column);
             item.area.right += shift(column + 1);
         }
@@ -149,8 +216,8 @@ pub struct Layout {
     pub preview: i32,
     pub rows_height: i32,
     pub size: SIZE,
-    pub columns: usize,
-    /// 多欄排列有折行或少放了欄，加寬或減少欄數可能改善。
+    pub groups: usize,
+    /// 多組排列有折行或少放了組，加寬或減少組數可能改善。
     pub cramped: bool,
 }
 
@@ -162,7 +229,7 @@ impl Layout {
         fonts: &Fonts,
         dpi: i32,
         max: i32,
-        columns: usize,
+        groups: usize,
     ) -> Self {
         let d = |value| dp(value, dpi);
         let widest = |font: &Font, pick: &dyn Fn(&Row) -> &String| {
@@ -176,7 +243,7 @@ impl Layout {
         let spaced = |width: i32| if width > 0 { width + d(GAP) } else { 0 };
         let phrases = view.is_phrases();
         let multiple = view.grid && !view.rows.is_empty();
-        let horizontal = horizontal && !phrases && !multiple;
+        let horizontal = horizontal && !phrases;
 
         let inner = max - 2 * d(PAD);
         let content = (inner - 2 * d(INSET)).max(1);
@@ -200,6 +267,10 @@ impl Layout {
         }
         let number = if view.passive {
             0
+        } else if horizontal && multiple {
+            // 只有反白那組有編號，寬度不能隨那組的字數改變。
+            let digits = (1..=GROUP_LEN).map(|n| memory.width(&fonts.digit, &n.to_string()));
+            digits.max().unwrap_or(0) + d(NUMBER_GAP)
         } else if horizontal {
             widest(&fonts.digit, &|row| &row.number) + d(NUMBER_GAP)
         } else {
@@ -213,7 +284,8 @@ impl Layout {
         let mut items = Vec::with_capacity(view.rows.len());
         let mut grid = multiple.then(|| {
             let frame = 2 * d(INSET) + number;
-            Grid::new(view, memory, &fonts.main, dpi, inner, frame, columns)
+            let arrange = if horizontal { Grid::across } else { Grid::down };
+            arrange(view, memory, &fonts.main, dpi, inner, frame, groups)
         });
         if let Some(grid) = &mut grid {
             items = std::mem::take(&mut grid.items);
@@ -259,9 +331,11 @@ impl Layout {
         let width = (used.max(texts + 2 * d(INSET)) + 2 * d(PAD))
             .max(least)
             .min(max);
-        if let Some(grid) = &grid {
-            grid.spread(&mut items, width - 2 * d(PAD) - used);
-        } else if !horizontal {
+        if horizontal {
+            // 橫排依字寬排列，不撐滿整個寬度。
+        } else if let Some(grid) = &grid {
+            grid.spread_columns(&mut items, width - 2 * d(PAD) - used);
+        } else {
             for item in &mut items {
                 item.area.right = width - 2 * d(PAD);
             }
@@ -285,7 +359,7 @@ impl Layout {
                 cx: width,
                 cy: height,
             },
-            columns: grid.as_ref().map_or(1, |grid| grid.columns),
+            groups: grid.as_ref().map_or(1, |grid| grid.groups),
             cramped: grid.is_some_and(|grid| grid.cramped),
         }
     }
