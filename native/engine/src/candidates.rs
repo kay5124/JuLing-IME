@@ -1,6 +1,6 @@
 use crate::{
     composition::Candidates,
-    keys::{LEFT, PAGE_DOWN, PAGE_UP, RIGHT, TAB},
+    keys::{DOWN, LEFT, PAGE_DOWN, PAGE_UP, RIGHT, TAB, UP},
 };
 use std::fmt::Write;
 
@@ -9,24 +9,29 @@ const GRID_SIZE: usize = PAGE_SIZE * 3;
 
 pub enum GridAction {
     Expand,
-    Left,
-    Right,
+    Back,
+    Forward,
     Previous,
     Next,
 }
 
 impl Candidates {
-    pub fn grid_action(&self, vk: u16, shift: bool) -> Option<GridAction> {
+    pub fn grid_action(&self, vk: u16, shift: bool, horizontal: bool) -> Option<GridAction> {
         if self.words.len() <= PAGE_SIZE {
             return None;
         }
+        let (back, forward) = if horizontal {
+            (UP, DOWN)
+        } else {
+            (LEFT, RIGHT)
+        };
         if !self.expanded {
-            return (vk == TAB || (vk == RIGHT && !shift)).then_some(GridAction::Expand);
+            return (vk == TAB || (vk == forward && !shift)).then_some(GridAction::Expand);
         }
         match vk {
-            LEFT => Some(GridAction::Left),
-            TAB if shift => Some(GridAction::Left),
-            RIGHT | TAB => Some(GridAction::Right),
+            _ if vk == back => Some(GridAction::Back),
+            TAB if shift => Some(GridAction::Back),
+            _ if vk == forward || vk == TAB => Some(GridAction::Forward),
             PAGE_UP => Some(GridAction::Previous),
             PAGE_DOWN => Some(GridAction::Next),
             _ => None,
@@ -49,11 +54,11 @@ impl Candidates {
         let start = self.grid_start();
         match action {
             GridAction::Expand => self.expanded = true,
-            GridAction::Left if self.cursor < PAGE_SIZE => self.expanded = false,
-            GridAction::Left => {
+            GridAction::Back if self.cursor < PAGE_SIZE => self.expanded = false,
+            GridAction::Back => {
                 self.cursor = self.clamped_from.take().unwrap_or(self.cursor - PAGE_SIZE);
             }
-            GridAction::Right => {
+            GridAction::Forward => {
                 if page_start(self.cursor) + PAGE_SIZE < self.words.len() {
                     let next = self.cursor + PAGE_SIZE;
                     self.clamped_from = (next >= self.words.len()).then_some(self.cursor);

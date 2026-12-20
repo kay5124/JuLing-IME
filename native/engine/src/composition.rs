@@ -531,31 +531,31 @@ fn grid_needs_a_second_column_and_clamps_incomplete_columns() {
         expanded: false,
         clamped_from: None,
     };
-    assert!(list.grid_action(RIGHT, false).is_none());
+    assert!(list.grid_action(RIGHT, false, false).is_none());
     list.words.push(word);
-    let open = list.grid_action(RIGHT, false).unwrap();
+    let open = list.grid_action(RIGHT, false, false).unwrap();
     list.navigate_grid(open);
     assert!(list.expanded);
     assert_eq!(list.cursor, 8);
-    list.navigate_grid(GridAction::Right);
+    list.navigate_grid(GridAction::Forward);
     assert_eq!(list.cursor, 9);
-    list.navigate_grid(GridAction::Right);
+    list.navigate_grid(GridAction::Forward);
     assert_eq!(list.cursor, 9);
-    list.navigate_grid(GridAction::Left);
+    list.navigate_grid(GridAction::Back);
     assert_eq!(list.cursor, 8);
 
     list.words.resize(29, list.words[0].clone());
-    list.navigate_grid(GridAction::Right);
-    list.navigate_grid(GridAction::Right);
+    list.navigate_grid(GridAction::Forward);
+    list.navigate_grid(GridAction::Forward);
     assert_eq!(list.cursor, 26);
-    list.navigate_grid(GridAction::Right);
+    list.navigate_grid(GridAction::Forward);
     assert_eq!(list.cursor, 28);
-    list.navigate_grid(GridAction::Left);
+    list.navigate_grid(GridAction::Back);
     assert!(list.expanded);
     assert_eq!(list.cursor, 26);
-    list.navigate_grid(GridAction::Right);
+    list.navigate_grid(GridAction::Forward);
     list.move_choice(candidates::Move::Back);
-    list.navigate_grid(GridAction::Left);
+    list.navigate_grid(GridAction::Back);
     assert_eq!(list.cursor, 18);
 }
 

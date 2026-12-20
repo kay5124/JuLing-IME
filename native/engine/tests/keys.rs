@@ -514,25 +514,28 @@ fn grid_pages_and_mid_sentence_selection_preserve_neighbors() {
 }
 
 #[test]
-fn grid_returns_to_the_same_third_column_choice_in_both_layouts() {
-    for horizontal in [false, true] {
+fn grid_returns_to_the_same_choice_in_the_third_row_or_column() {
+    for (horizontal, forward, back, step) in [(false, RIGHT, LEFT, DOWN), (true, DOWN, UP, RIGHT)] {
         let dir = DataDir::new();
         juling_engine::save_horizontal(&dir.0, horizontal).unwrap();
         let mut engine = dir.engine();
         type_keys(&mut engine, "u4");
         key(&mut engine, DOWN);
-        key(&mut engine, RIGHT);
-        key(&mut engine, DOWN);
-        key(&mut engine, RIGHT);
-        key(&mut engine, RIGHT);
+        key(&mut engine, forward);
+        assert!(engine.inline_popup().starts_with("\x1eGRID\n"));
+        key(&mut engine, step);
+        key(&mut engine, forward);
+        key(&mut engine, forward);
         let third = engine.inline_popup();
         assert!(third.lines().nth(20).unwrap().starts_with("▶ 2. "));
-        key(&mut engine, RIGHT);
+        key(&mut engine, forward);
         let next = engine.inline_popup();
         assert!(next.starts_with("\x1eGRID\n"));
         assert_ne!(next, third);
-        key(&mut engine, LEFT);
+        key(&mut engine, back);
         assert_eq!(engine.inline_popup(), third);
+        key(&mut engine, b'2'.into());
+        assert_eq!(engine.preedit().unwrap().text, "裔");
     }
 }
 
@@ -546,13 +549,19 @@ fn grid_preserves_horizontal_preference_and_composition_navigation() {
     key(&mut engine, RIGHT);
     assert_eq!(engine.preedit().unwrap().start, 2);
     key(&mut engine, DOWN);
-    let single = engine.inline_popup();
     key(&mut engine, RIGHT);
+    let single = engine.inline_popup();
+    assert_eq!(single.lines().count(), 9);
+    assert!(single.lines().nth(1).unwrap().starts_with("▶ 2. "));
+    key(&mut engine, DOWN);
     let grid = engine.inline_popup();
     assert!(grid.starts_with("\x1eGRID\n"));
     engine.refresh_mode();
     assert_eq!(engine.inline_popup(), grid);
     key(&mut engine, LEFT);
+    assert!(engine.inline_popup().starts_with("\x1eGRID\n▶ 1. "));
+    key(&mut engine, RIGHT);
+    key(&mut engine, UP);
     assert_eq!(engine.inline_popup(), single);
     assert!(engine.horizontal());
     assert_eq!(engine.press(TAB, true, false), None);

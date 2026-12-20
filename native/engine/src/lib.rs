@@ -620,7 +620,7 @@ impl Engine {
             };
         }
         if let Some(choices) = &self.candidates {
-            if let Some(action) = choices.grid_action(vk, shift) {
+            if let Some(action) = choices.grid_action(vk, shift, self.horizontal) {
                 return Some(Action::Grid(action));
             }
             return match vk {
