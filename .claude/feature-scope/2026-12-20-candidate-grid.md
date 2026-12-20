@@ -15,8 +15,8 @@
 ## 後端
 - [x] native/engine/src/{lib,composition,candidates}.rs 及 native/engine/tests/keys.rs，驗證展開、跨欄、取消與選字記憶。
 ## 前端
-- [ ] native/src/popup/ 解析候選、排列三欄、縮放及邊界測試。
-- [ ] native/src/bridge/client/tests.rs 驗證背景引擎切換和實際候選窗。
+- [x] native/src/popup/ 解析候選、排列三欄、縮放及邊界測試。
+- [x] native/src/bridge/client/tests.rs 驗證背景引擎切換和實際候選窗。
 ## 配置與文件
 - [x] README.md 說明按鍵及顯示條件。
 - [x] package.json、native 各 Cargo 版本、installer/JuLing.iss 及 installer/notes/v0.7.6.md 同步 v0.7.6。

@@ -191,18 +191,18 @@ fn upgrade_without_restarting_host() {
         assert_eq!(press(&mut rt, vk), None);
     }
     assert_eq!(rt.preedit().unwrap().text, "你好");
-    let size = |rt: &mut Runtime| {
+    let size = |rt: &mut Runtime, worker| {
         rt.show(&popup, Some(POINT { x: 20, y: 20 }), true).unwrap();
-        desktop.candidate_size(first).unwrap()
+        desktop.candidate_size(worker).unwrap()
     };
-    let vertical = size(&mut rt);
+    let vertical = size(&mut rt, first);
     rt.change(Engine::toggle_horizontal);
-    let horizontal = size(&mut rt);
+    let horizontal = size(&mut rt, first);
     println!("你好 vertical {vertical:?}, horizontal {horizontal:?}");
     assert!(horizontal.0 > vertical.0 && horizontal.1 < vertical.1);
     juling_engine::save_horizontal(&dir, false).unwrap();
     rt.refresh_mode();
-    assert_eq!(size(&mut rt), vertical);
+    assert_eq!(size(&mut rt, first), vertical);
     assert_eq!(press(&mut rt, 9), None);
     assert_eq!(press(&mut rt, 13), None);
     let adopted = rt.preedit().unwrap().text;
@@ -246,6 +246,24 @@ fn upgrade_without_restarting_host() {
     assert_eq!(rt.preedit().unwrap().text, "你好");
     rt.clear();
     println!("選字記憶跨引擎套用與清除成功");
+    for vk in [85, 52, 40] {
+        assert_eq!(press(&mut rt, vk), None);
+    }
+    let preedit = rt.preedit();
+    let single = size(&mut rt, second);
+    press(&mut rt, 39);
+    let grid = size(&mut rt, second);
+    println!("ㄧˋ single {single:?}, expanded {grid:?}");
+    assert!(grid.0 > single.0 && grid.1 <= single.1 * 2);
+    assert_eq!(rt.preedit(), preedit);
+    press(&mut rt, 37);
+    assert_eq!(size(&mut rt, second), single);
+    press(&mut rt, 9);
+    assert_eq!(size(&mut rt, second), grid);
+    press(&mut rt, 39);
+    press(&mut rt, 49);
+    assert_ne!(rt.preedit().unwrap().text, preedit.unwrap().text);
+    rt.clear();
     rt.switch(&current, BUILD);
     assert_eq!(pid(&rt), second);
     rt.change(Engine::toggle_width);
