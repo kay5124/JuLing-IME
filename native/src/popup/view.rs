@@ -4,6 +4,10 @@ const MAX_LINES: usize = 14;
 const MAX_CHARS: usize = 96;
 /// 引擎替每個自動候選加上的行首記號。
 const PASSIVE: &str = "⇥ ";
+/// 引擎展開多欄時，在第一個候選前加上的一整行。
+const GRID: &str = "\u{1e}GRID";
+pub const GRID_ROWS: usize = 9;
+pub const GRID_COLUMNS: usize = 3;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Row {
@@ -22,12 +26,23 @@ pub struct View {
     pub note: String,
     /// 自動候選：只供參考，尚未進入挑選。
     pub passive: bool,
+    /// 每欄 `GRID_ROWS` 列、由上往下再往右排。
+    pub grid: bool,
 }
 
 impl View {
     pub fn parse(text: &str) -> Self {
         let mut view = Self::default();
-        for (index, line) in text.lines().take(MAX_LINES).enumerate() {
+        let mut limit = MAX_LINES;
+        for (index, line) in text.lines().enumerate() {
+            if index >= limit {
+                break;
+            }
+            if line == GRID && view.rows.is_empty() {
+                view.grid = true;
+                limit = MAX_LINES + GRID_ROWS * (GRID_COLUMNS - 1) + 1;
+                continue;
+            }
             let line: String = line
                 .chars()
                 .take(MAX_CHARS)
@@ -39,7 +54,7 @@ impl View {
                     title: title.trim().into(),
                     ..Default::default()
                 });
-            } else if let Some(row) = row(&line) {
+            } else if let Some(row) = row(&line, view.grid) {
                 view.rows.push(row);
             } else if index == 0 {
                 (view.head, view.hint) = head(&line);
@@ -50,7 +65,27 @@ impl View {
                 view.note.push_str(line.trim());
             }
         }
+        if view.grid {
+            view.number_selected_column();
+        }
         view
+    }
+
+    fn number_selected_column(&mut self) {
+        self.rows.truncate(GRID_ROWS * GRID_COLUMNS);
+        let selected = self.selected_column();
+        for (index, row) in self.rows.iter_mut().enumerate() {
+            row.number = if Some(index / GRID_ROWS) == selected {
+                (index % GRID_ROWS + 1).to_string()
+            } else {
+                String::new()
+            };
+        }
+    }
+
+    pub fn selected_column(&self) -> Option<usize> {
+        let selected = self.rows.iter().position(|row| row.selected);
+        selected.map(|index| index / GRID_ROWS)
     }
 
     pub fn is_phrases(&self) -> bool {
@@ -62,7 +97,7 @@ impl View {
     }
 }
 
-fn row(line: &str) -> Option<Row> {
+fn row(line: &str, grid: bool) -> Option<Row> {
     let (selected, rest) = match line.strip_prefix("▶ ") {
         Some(rest) => (true, rest),
         None => (false, line.strip_prefix("  ")?),
@@ -73,7 +108,7 @@ fn row(line: &str) -> Option<Row> {
     }
     let (code, title, preview) = match label.split_once(" · ") {
         // 只有話術代碼允許的字元才算話術，避免把一般候選字拆開。
-        Some((code, rest)) if is_code(code) => {
+        Some((code, rest)) if !grid && is_code(code) => {
             let (title, preview) = rest.split_once("  ").unwrap_or((rest, ""));
             (code, title, preview)
         }
@@ -114,8 +149,18 @@ fn is_code(text: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// 引擎展開多欄時送出的文字。
+    pub fn grid_text(head: &str, count: usize, selected: usize) -> String {
+        let mut text = format!("{head}\n\u{1e}GRID");
+        for index in 0..count {
+            let mark = if index == selected { "▶" } else { " " };
+            text += &format!("\n{mark} {}. 字{index}", index % 9 + 1);
+        }
+        text
+    }
 
     #[test]
     fn splits_composition_and_candidates() {
@@ -174,6 +219,44 @@ mod tests {
         assert_eq!((view.head.as_str(), view.rows.len()), ("你ㄏㄠ", 1));
         assert_eq!(view.note, "無法讀取預測設定");
         assert!(!View::parse("ㄏㄠ\n▶ 1. 好").passive);
+    }
+
+    #[test]
+    fn grid_keeps_every_column_and_numbers_only_the_selected_one() {
+        let text = grid_text("今天ㄊ  1/2", 27, 12) + "\n無法儲存設定";
+        let view = View::parse(&text);
+        assert_eq!((view.head.as_str(), view.hint.as_str()), ("今天ㄊ", "1/2"));
+        assert_eq!(view.note, "無法儲存設定");
+        assert_eq!(view.rows.len(), 27);
+        assert_eq!(view.rows.iter().position(|row| row.selected), Some(12));
+        for (index, row) in view.rows.iter().enumerate() {
+            let number = if index / 9 == 1 {
+                (index % 9 + 1).to_string()
+            } else {
+                String::new()
+            };
+            assert_eq!((&row.number, &row.title), (&number, &format!("字{index}")));
+        }
+    }
+
+    #[test]
+    fn grid_marker_works_without_a_composition_line() {
+        for prefix in ["", "\n"] {
+            let view = View::parse(&format!("{prefix}\u{1e}GRID\n▶ 1. 瑪麗\n  2. ab · 丙"));
+            assert!(view.head.is_empty() && view.note.is_empty());
+            assert!(!view.is_phrases());
+            assert_eq!(view.rows[1].title, "ab · 丙");
+        }
+    }
+
+    #[test]
+    fn text_without_a_whole_marker_line_keeps_the_old_limit() {
+        let text = grid_text("甲", 27, 0);
+        for other in ["GRID", "\u{1e}GRID ", "\u{1e}"] {
+            let view = View::parse(&text.replace("\u{1e}GRID", other));
+            assert_eq!(view.rows.len(), MAX_LINES - 2);
+            assert!(view.rows.iter().all(|row| !row.number.is_empty()));
+        }
     }
 
     #[test]
