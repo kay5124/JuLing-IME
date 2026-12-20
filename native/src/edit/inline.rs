@@ -91,6 +91,9 @@ unsafe fn verified_range(
     expected: &[u16],
 ) -> Result<ITfRange> {
     let range = composition.GetRange()?;
+    if protected(&range.GetContext()?, ec, &range) {
+        return Err(TF_E_READONLY.into());
+    }
     if contents(&range, ec, expected.len())? != expected {
         return Err(TF_E_DISCONNECTED.into());
     }

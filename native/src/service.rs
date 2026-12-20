@@ -13,6 +13,10 @@ use std::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 
+pub(crate) fn caps_lock() -> bool {
+    unsafe { GetKeyState(20) & 1 != 0 }
+}
+
 pub struct State {
     pub(crate) class: GUID,
     secure: Cell<bool>,
@@ -77,7 +81,8 @@ impl State {
         };
         engine.change(toggle);
         let inline = self.inline.borrow().is_some();
-        let _ = engine.show(&self.popup, None, inline);
+        let at = self.origin.borrow().as_ref().and_then(|t| t.at);
+        let _ = engine.show(&self.popup, at, inline);
         drop(engine);
         self.update_icon();
     }
@@ -152,6 +157,14 @@ impl Tip {
     #[cfg(test)]
     pub(crate) fn test_state() -> Rc<State> {
         Tip::new(CLASS).state
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_keys(client: u32) -> (ITfKeyEventSink, Rc<State>) {
+        let tip = Tip::new(CLASS);
+        let state = tip.state.clone();
+        state.client.set(client);
+        (tip.into(), state)
     }
 
     pub fn new(class: GUID) -> Self {
@@ -289,6 +302,33 @@ impl Key {
 }
 
 impl Tip_Impl {
+    fn field(&self, ctx: Option<&ITfContext>, locate: bool) -> Option<edit::Field> {
+        let result = if self.state.secure.get() {
+            None
+        } else {
+            ctx.and_then(|c| edit::inspect(c, self.state.client.get(), locate))
+        };
+        if result.is_none() {
+            self.cancel();
+        }
+        result
+    }
+
+    fn feedback(&self, field: edit::Field, caps_changed: bool) {
+        let Ok(mut engine) = self.state.engine.try_borrow_mut() else {
+            return;
+        };
+        let at = field
+            .at
+            .or_else(|| self.state.origin.borrow().as_ref().and_then(|t| t.at));
+        let inline = self.state.inline.borrow().is_some();
+        if !engine.active() {
+            engine.prepare();
+            engine.refresh_mode();
+        }
+        let _ = engine.feedback(&self.state.popup, at, inline, caps_lock(), caps_changed);
+    }
+
     fn track_shift(&self, ctx: Option<&ITfContext>, k: Key, l: LPARAM) -> bool {
         if l.0 & (1 << 30) == 0 {
             let ready = !k.ctrl
@@ -348,6 +388,9 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
     }
     fn OnTestKeyDown(&self, ctx: Ref<ITfContext>, w: WPARAM, l: LPARAM) -> Result<BOOL> {
         let k = Key::read(w);
+        if self.field(ctx.as_ref(), false).is_none() {
+            return Ok(false.into());
+        }
         if k.shift_key() {
             return Ok(self.track_shift(ctx.as_ref(), k, l).into());
         }
@@ -365,6 +408,9 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
         if moved {
             self.cancel();
         }
+        if k.vk == 20 {
+            return Ok(false.into());
+        }
         let wants = self.interested(ctx, k);
         if !wants && !matches!(k.vk, 17 | 162 | 163) && self.state.origin.borrow().is_some() {
             self.cancel()
@@ -373,6 +419,12 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
     }
     fn OnKeyDown(&self, ctx: Ref<ITfContext>, w: WPARAM, l: LPARAM) -> Result<BOOL> {
         let k = Key::read(w);
+        let Some(field) = self.field(ctx.as_ref(), k.width()) else {
+            return Ok(false.into());
+        };
+        if k.vk == 20 {
+            return Ok(false.into());
+        }
         if k.shift_key() {
             return Ok(self.track_shift(ctx.as_ref(), k, l).into());
         }
@@ -386,7 +438,7 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
             .is_some_and(|old| !old.matches(ctx));
         if moved {
             self.cancel();
-            return Ok(true.into());
+            return Ok(false.into());
         }
         if !self.interested(ctx, k) {
             return Ok(false.into());
@@ -398,6 +450,7 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
         self.swallow_up.set(Some(k.vk));
         if k.width() {
             self.state.toggle_width();
+            self.feedback(field, false);
             return Ok(true.into());
         }
         if k.editor() {
@@ -422,15 +475,28 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
             self.cancel();
             return Ok(active.into());
         }
-        Ok(result?.into())
+        let handled = result?;
+        if !handled {
+            self.swallow_up.set(None);
+        }
+        Ok(handled.into())
     }
-    fn OnTestKeyUp(&self, _: Ref<ITfContext>, w: WPARAM, _: LPARAM) -> Result<BOOL> {
-        Ok(((Key::read(w).shift_key() && self.shift.get())
-            || self.swallow_up.get() == Some(w.0 as u16))
-        .into())
+    fn OnTestKeyUp(&self, ctx: Ref<ITfContext>, w: WPARAM, _: LPARAM) -> Result<BOOL> {
+        let k = Key::read(w);
+        if k.vk == 20 {
+            if let Some(field) = self.field(ctx.as_ref(), true) {
+                self.feedback(field, true);
+            }
+            return Ok(false.into());
+        }
+        let tracked = (k.shift_key() && self.shift.get()) || self.swallow_up.get() == Some(k.vk);
+        Ok((tracked && self.field(ctx.as_ref(), false).is_some()).into())
     }
     fn OnKeyUp(&self, ctx: Ref<ITfContext>, w: WPARAM, _: LPARAM) -> Result<BOOL> {
         let k = Key::read(w);
+        if self.field(ctx.as_ref(), false).is_none() {
+            return Ok(false.into());
+        }
         if k.shift_key() {
             if !self.shift.replace(false) || k.ctrl || k.other {
                 return Ok(false.into());

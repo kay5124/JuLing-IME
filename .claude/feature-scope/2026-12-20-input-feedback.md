@@ -15,11 +15,11 @@
 ## 資料層
 - [-] 不做：無新增設定或個人資料。
 ## 後端
-- [ ] native/src/edit.rs、service.rs 密碼欄與快捷鍵直通、游標位置、切換狀態。
-- [ ] native/src/bridge.rs、bridge/client.rs 本地與背景引擎傳遞狀態及顯示時機。
+- [x] native/src/edit.rs、service.rs 密碼欄與快捷鍵直通、游標位置、切換狀態。
+- [x] native/src/bridge.rs、bridge/client.rs 本地與背景引擎傳遞狀態及顯示時機。
 ## 前端
-- [ ] native/src/popup.rs、popup/ 狀態與視窗顯示、縮放測試。
+- [x] native/src/popup.rs、popup/ 狀態與視窗顯示、縮放測試。
 ## 配置與文件
-- [ ] README.md、installer/notes/v0.7.8.md、installer/JuLing.iss、package.json、native 各 Cargo 版本。
+- [x] README.md、installer/notes/v0.7.8.md、installer/JuLing.iss、package.json、native 各 Cargo 版本。
 ## 舊旗標盤點
 - service.rs 的 secure、edit.rs 的 blocked 和 protected 皆保留。密碼欄優先於組字、Shift、大小寫提示和快捷鍵。

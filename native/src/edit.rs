@@ -32,6 +32,7 @@ pub struct Target {
     focus: Focus,
     context: ITfContext,
     range: Option<ITfRange>,
+    pub at: Option<POINT>,
 }
 
 impl Target {
@@ -52,8 +53,33 @@ impl Target {
     }
 }
 
+fn password_style(class: &str, style: i32) -> bool {
+    let class = class.to_ascii_lowercase();
+    style & ES_PASSWORD != 0
+        && (class == "edit"
+            || class.starts_with("richedit")
+            || class.starts_with("windowsforms10.edit.")
+            || class.starts_with("windowsforms10.richedit"))
+}
+
+unsafe fn password_window(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() {
+        return false;
+    }
+    let style = GetWindowLongW(hwnd, GWL_STYLE);
+    if style & ES_PASSWORD == 0 {
+        return false;
+    }
+    let mut class = [0; 128];
+    let len = GetClassNameW(hwnd, &mut class);
+    password_style(&String::from_utf16_lossy(&class[..len as usize]), style)
+}
+
 pub fn blocked(ctx: &ITfContext) -> bool {
     unsafe {
+        if password_window(GetFocus()) {
+            return true;
+        }
         if ctx
             .GetStatus()
             .is_ok_and(|s| s.dwDynamicFlags & (TS_SD_READONLY | TS_SD_LOADING) != 0)
@@ -126,17 +152,135 @@ unsafe fn selection(ctx: &ITfContext, ec: u32) -> Result<ITfRange> {
         .ok_or_else(|| TF_E_NOSELECTION.into())
 }
 
+fn anchor(rect: RECT, clipped: bool, bounds: Option<RECT>) -> Option<POINT> {
+    if clipped
+        || rect.bottom <= rect.top
+        || rect.right < rect.left
+        || (rect.left == 0 && rect.top == 0)
+        || bounds.is_some_and(|b| {
+            b.right > b.left
+                && b.bottom > b.top
+                && (rect.left < b.left
+                    || rect.left > b.right
+                    || rect.bottom <= b.top
+                    || rect.top >= b.bottom)
+        })
+    {
+        return None;
+    }
+    Some(POINT {
+        x: rect.left,
+        y: rect.bottom.checked_add(4)?,
+    })
+}
+
 unsafe fn caret(ctx: &ITfContext, ec: u32, range: &ITfRange) -> Option<POINT> {
     let mut rect = RECT::default();
     let mut clipped = BOOL::default();
-    ctx.GetActiveView()
-        .ok()?
-        .GetTextExt(ec, range, &mut rect, &mut clipped)
-        .ok()?;
-    (!clipped.as_bool() && rect.bottom > rect.top).then_some(POINT {
-        x: rect.left,
-        y: rect.bottom + 4,
-    })
+    let view = ctx.GetActiveView().ok()?;
+    view.GetTextExt(ec, range, &mut rect, &mut clipped).ok()?;
+    anchor(rect, clipped.as_bool(), view.GetScreenExt().ok())
+}
+
+#[implement(ITfEditSession)]
+struct Inspect {
+    _life: Lifetime,
+    ctx: ITfContext,
+    locate: bool,
+    result: Rc<Cell<Option<Field>>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Field {
+    pub at: Option<POINT>,
+}
+
+impl ITfEditSession_Impl for Inspect_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        unsafe {
+            let range = selection(&self.ctx, ec)?;
+            if !protected(&self.ctx, ec, &range) {
+                let at = if self.locate {
+                    caret(&self.ctx, ec, &range)
+                } else {
+                    None
+                };
+                self.result.set(Some(Field { at }));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn inspect(ctx: &ITfContext, client: u32, locate: bool) -> Option<Field> {
+    let focus = Focus::now();
+    if blocked(ctx) {
+        return None;
+    }
+    let result = Rc::new(Cell::new(None));
+    let session: ITfEditSession = Inspect {
+        _life: Lifetime::new(),
+        ctx: ctx.clone(),
+        locate,
+        result: result.clone(),
+    }
+    .into();
+    unsafe {
+        ctx.RequestEditSession(client, &session, TF_ES_SYNC | TF_ES_READ)
+            .ok()?
+            .ok()
+            .ok()?;
+    }
+    if Focus::now() != focus {
+        return None;
+    }
+    result.get()
+}
+
+#[implement(ITfEditSession)]
+struct Reposition {
+    _life: Lifetime,
+    state: std::rc::Weak<State>,
+    target: Target,
+    epoch: u64,
+}
+
+impl ITfEditSession_Impl for Reposition_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let Some(state) = self.state.upgrade() else {
+            return Ok(());
+        };
+        let current = || {
+            self.epoch == state.epoch.get()
+                && self.target.current(&state)
+                && state
+                    .origin
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|t| t.range == self.target.range)
+        };
+        let ctx = &self.target.context;
+        if !current() || blocked(ctx) {
+            return Ok(());
+        }
+        let range = unsafe { selection(ctx, ec)? };
+        if unsafe { protected(ctx, ec, &range) } {
+            return Ok(());
+        }
+        let Some(point) = (unsafe { caret(ctx, ec, &range) }) else {
+            return Ok(());
+        };
+        if current() {
+            if let Some(target) = state.origin.borrow_mut().as_mut() {
+                target.at = Some(point);
+            }
+            let inline = state.inline.borrow().is_some();
+            if let Ok(mut engine) = state.engine.try_borrow_mut() {
+                engine.show(&state.popup, Some(point), inline)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 unsafe fn insert(ctx: &ITfContext, ec: u32, range: &ITfRange, text: &str) -> Result<()> {
@@ -199,6 +343,10 @@ impl Edit {
             return Err(TF_E_READONLY.into());
         }
         let previous = self.state.origin.borrow().clone();
+        let before = previous
+            .as_ref()
+            .and_then(|t| t.at)
+            .or_else(|| caret(ctx, ec, &range));
         if let Some(old) = previous.as_ref().and_then(|t| t.range.as_ref()) {
             if !old.IsEqualStart(ec, &range, TF_ANCHOR_START)?.as_bool()
                 || !old.IsEqualEnd(ec, &range, TF_ANCHOR_END)?.as_bool()
@@ -279,20 +427,37 @@ impl Edit {
             self.state.update_icon();
         }
         if active {
-            let pos = caret(ctx, ec, &range);
+            let fresh = caret(ctx, ec, &range);
+            let pos = fresh.or(before);
             if self.epoch != self.state.epoch.get() || !self.target.current(&self.state) {
                 return Err(TF_E_DISCONNECTED.into());
             }
-            self.state.origin.replace(Some(Target {
+            let target = Target {
                 range: Some(range),
+                at: pos,
                 ..self.target.clone()
-            }));
+            };
+            self.state.origin.replace(Some(target.clone()));
             let inline = self.state.inline.borrow().is_some();
             self.state
                 .engine
                 .try_borrow_mut()
                 .map_err(|_| E_UNEXPECTED)?
                 .show(&self.state.popup, pos, inline)?;
+            if fresh.is_none() && self.state.queue.borrow().is_empty() {
+                let retry: ITfEditSession = Reposition {
+                    _life: Lifetime::new(),
+                    state: Rc::downgrade(&self.state),
+                    target,
+                    epoch: self.epoch,
+                }
+                .into();
+                let _ = ctx.RequestEditSession(
+                    self.state.client.get(),
+                    &retry,
+                    TF_ES_ASYNC | TF_ES_READ,
+                );
+            }
         } else {
             self.state.origin.take();
             self.state.popup.hide();
@@ -345,6 +510,7 @@ pub fn request(state: Rc<State>, ctx: &ITfContext, key: Key) -> Result<bool> {
         focus: Focus::now(),
         context: ctx.clone(),
         range: None,
+        at: None,
     });
     if !target.matches(ctx) {
         state.reset();
@@ -370,6 +536,10 @@ pub fn request(state: Rc<State>, ctx: &ITfContext, key: Key) -> Result<bool> {
     };
     if let Err(e) = ask(TF_ES_SYNC | TF_ES_READWRITE) {
         if !called.get() && matches!(e.code(), TF_E_SYNCHRONOUS | TF_E_LOCKED) {
+            if inspect(ctx, state.client.get(), false).is_none() {
+                state.reset();
+                return Ok(false);
+            }
             ask(TF_ES_ASYNC | TF_ES_READWRITE)?;
         } else {
             return Err(e);
@@ -381,6 +551,49 @@ pub fn request(state: Rc<State>, ctx: &ITfContext, key: Key) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_placeholder_rects_but_accepts_other_monitors() {
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: 1,
+            bottom: 20,
+        };
+        assert!(anchor(rect, false, None).is_none());
+        let rect = RECT {
+            left: -532,
+            right: -532,
+            top: 10,
+            bottom: 34,
+        };
+        assert!(anchor(rect, true, None).is_none());
+        assert_eq!(anchor(rect, false, None).unwrap().x, -532);
+        assert!(anchor(
+            rect,
+            false,
+            Some(RECT {
+                left: 5,
+                top: 0,
+                right: 200,
+                bottom: 100
+            })
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn password_style_only_applies_to_edit_controls() {
+        for name in [
+            "Edit",
+            "RICHEDIT50W",
+            "RichEdit20A",
+            "WindowsForms10.EDIT.app.0.123",
+        ] {
+            assert!(password_style(name, ES_PASSWORD));
+            assert!(!password_style(name, 0));
+        }
+        assert!(!password_style("Chrome_RenderWidgetHostHWND", ES_PASSWORD));
+    }
     #[test]
     fn shared_window_different_field_is_not_the_same_target() {
         let a = Focus {
@@ -395,7 +608,14 @@ mod tests {
     }
     #[test]
     fn password_and_pin_are_excluded() {
-        for scope in [IS_PASSWORD, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_PRIVATE] {
+        for scope in [
+            IS_PASSWORD,
+            IS_NUMERIC_PASSWORD,
+            IS_NUMERIC_PIN,
+            IS_ALPHANUMERIC_PIN,
+            IS_ALPHANUMERIC_PIN_SET,
+            IS_PRIVATE,
+        ] {
             assert!(sensitive(scope))
         }
         assert!(!sensitive(IS_DEFAULT))

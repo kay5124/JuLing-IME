@@ -1,6 +1,15 @@
 use super::*;
 use windows::Win32::System::StationsAndDesktops::*;
 
+#[test]
+fn status_uses_caps_lock_and_width_independently() {
+    assert_eq!(status_label(false, false, false), "半形");
+    assert_eq!(status_label(true, false, false), "全形");
+    assert_eq!(status_label(false, true, false), "半形 · 大寫");
+    assert_eq!(status_label(true, true, false), "全形 · 大寫");
+    assert_eq!(status_label(false, false, true), "半形 · 大寫關閉");
+}
+
 struct Desktop(HDESK);
 impl Desktop {
     fn new() -> Self {
@@ -133,6 +142,16 @@ fn upgrade_without_restarting_host() {
     let first = pid(&rt);
     assert_eq!(rt.version(), BUILD);
     assert_ne!(first, 0);
+    let popup = Popup::default();
+    let at = Some(POINT { x: 120, y: 170 });
+    rt.feedback(&popup, at, false, true, true).unwrap();
+    assert!(desktop.has_candidate(first));
+    assert!(!rt.active());
+    std::thread::sleep(Duration::from_millis(1250));
+    assert!(!desktop.has_candidate(first));
+    rt.feedback(&popup, at, false, false, false).unwrap();
+    rt.clear();
+    assert!(!desktop.has_candidate(first));
     let marks = dir.join("phrase-groups.txt");
     std::fs::write(dir.join("phrases.txt"), "a|甲|甲\nb|乙|乙").unwrap();
     std::fs::write(&marks, "b\t1\t其他\n").unwrap();
@@ -148,7 +167,6 @@ fn upgrade_without_restarting_host() {
     std::fs::write(dir.join("phrases.txt"), "hi|測試|第一行\\n第二行").unwrap();
     assert!(rt.press(53, false, false).unwrap().is_none());
     assert!(rt.active());
-    let popup = Popup::default();
     assert_eq!(rt.preedit().unwrap().text, "ㄓ");
     assert!(rt.can_switch_language());
     rt.show(&popup, Some(POINT { x: 20, y: 20 }), true).unwrap();
@@ -182,7 +200,11 @@ fn upgrade_without_restarting_host() {
     assert!(desktop.has_candidate(first));
     press(&mut rt, 27);
     rt.show(&popup, Some(POINT { x: 20, y: 20 }), true).unwrap();
-    assert!(!desktop.has_candidate(first));
+    assert!(desktop.has_candidate(first), "組字沒有候選仍顯示狀態");
+    rt.feedback(&popup, at, true, true, true).unwrap();
+    std::thread::sleep(Duration::from_millis(1250));
+    assert!(desktop.has_candidate(first), "提示到期不能清掉組字");
+    assert_eq!(rt.preedit().unwrap().text, "中國");
     assert_eq!(press(&mut rt, 13).as_deref(), Some("中國"));
     assert!(rt.preedit().is_none());
     assert!(!desktop.has_candidate(first));

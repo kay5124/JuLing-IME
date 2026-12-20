@@ -74,11 +74,12 @@ impl Session {
         Ok(text)
     }
 
-    fn send(&mut self, op: u32, key: u32, point: POINT) -> Result<Option<String>> {
+    fn send(&mut self, op: u32, key: u32, point: POINT, flags: u32) -> Result<Option<String>> {
         let mut packet = Packet::new();
         packet.seq = self.last.seq.wrapping_add(1);
         packet.op = op;
         packet.key = key;
+        packet.flags = flags;
         packet.x = if op == PRESS { INLINE as i32 } else { point.x };
         packet.y = point.y;
         self.pipe.send(&packet, &[], self.pipe.request.0)?;
@@ -91,6 +92,7 @@ pub(crate) struct Runtime {
     local: Engine,
     remote: Option<Session>,
     retry: Option<Instant>,
+    flashing: bool,
 }
 
 impl Runtime {
@@ -100,6 +102,7 @@ impl Runtime {
             dir,
             remote: None,
             retry: None,
+            flashing: false,
         }
     }
 
@@ -155,7 +158,16 @@ impl Runtime {
     }
 
     fn request(&mut self, op: u32, key: u32, pos: POINT) -> Result<Option<String>> {
-        let answer = self.remote.as_mut().ok_or(E_FAIL)?.send(op, key, pos);
+        self.send(op, key, pos, 0)
+    }
+
+    fn send(&mut self, op: u32, key: u32, pos: POINT, flags: u32) -> Result<Option<String>> {
+        self.flashing = flags & FLASH != 0;
+        let answer = self
+            .remote
+            .as_mut()
+            .ok_or(E_FAIL)?
+            .send(op, key, pos, flags);
         if answer.is_err() {
             self.disconnect();
             self.retry = Some(Instant::now());
@@ -239,7 +251,7 @@ impl Runtime {
 
     pub fn clear(&mut self) {
         self.local.clear();
-        if self.remote.is_some() && self.active() {
+        if self.remote.is_some() && (self.active() || self.flashing) {
             let _ = self.request(CLEAR, 0, POINT::default());
         }
     }
@@ -252,12 +264,32 @@ impl Runtime {
     }
 
     pub fn show(&mut self, popup: &Popup, at: Option<POINT>, inline: bool) -> Result<()> {
-        popup.set_horizontal(self.horizontal());
         if !self.active() {
             popup.hide();
-        } else if self.remote.is_some() {
+            return Ok(());
+        }
+        self.feedback(popup, at, inline, crate::service::caps_lock(), false)
+    }
+
+    pub fn feedback(
+        &mut self,
+        popup: &Popup,
+        at: Option<POINT>,
+        inline: bool,
+        caps: bool,
+        caps_changed: bool,
+    ) -> Result<()> {
+        let flash = !self.active();
+        popup.set_horizontal(self.horizontal());
+        let Some(mut point) = at.or_else(|| unsafe { crate::popup::fallback() }) else {
             popup.hide();
-            let mut point = at.unwrap_or_else(|| unsafe { crate::popup::fallback() });
+            if self.remote.is_some() {
+                self.send(SHOW, 0, POINT::default(), HIDE)?;
+            }
+            return Ok(());
+        };
+        if self.remote.is_some() {
+            popup.hide();
             unsafe {
                 use windows::Win32::UI::{HiDpi::*, Input::KeyboardAndMouse::GetFocus};
                 let focus = GetFocus();
@@ -268,9 +300,18 @@ impl Runtime {
                     let _ = LogicalToPhysicalPointForPerMonitorDPI(Some(focus), &mut point);
                 }
             }
-            self.request(SHOW, if inline { INLINE } else { 0 }, point)?;
-        } else {
-            popup.show_input(&self.local.popup_text(inline), at, self.width_label());
+            let flags = HAVE_STATUS
+                | (u32::from(caps) * CAPS)
+                | (u32::from(flash) * FLASH)
+                | (u32::from(caps_changed) * CAPS_CHANGED);
+            self.send(SHOW, if inline { INLINE } else { 0 }, point, flags)?;
+        } else if !flash {
+            let hint = if self.local.preedit().is_some() {
+                status_label(self.full_width(), caps, false)
+            } else {
+                ""
+            };
+            popup.show_input(&self.local.popup_text(inline), Some(point), hint);
         }
         Ok(())
     }

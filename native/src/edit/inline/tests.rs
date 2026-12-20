@@ -5,6 +5,37 @@ struct Document {
     text: RefCell<Vec<u16>>,
     selection: Cell<TS_SELECTION_ACP>,
     truncate: Cell<bool>,
+    scope: Cell<Option<InputScope>>,
+}
+
+#[implement(ITfInputScope)]
+struct Scope(InputScope);
+
+impl ITfInputScope_Impl for Scope_Impl {
+    fn GetInputScopes(&self, data: *mut *mut InputScope, count: *mut u32) -> Result<()> {
+        unsafe {
+            let p = CoTaskMemAlloc(size_of::<InputScope>()).cast::<InputScope>();
+            if p.is_null() {
+                return Err(E_OUTOFMEMORY.into());
+            }
+            p.write(self.0);
+            *data = p;
+            *count = 1;
+        }
+        Ok(())
+    }
+    fn GetPhrase(&self, _: *mut *mut BSTR, _: *mut u32) -> Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetRegularExpression(&self) -> Result<BSTR> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetSRGS(&self) -> Result<BSTR> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetXML(&self) -> Result<BSTR> {
+        Err(E_NOTIMPL.into())
+    }
 }
 
 #[implement(ITextStoreACP)]
@@ -253,12 +284,21 @@ impl ITextStoreACP_Impl for TextStore_Impl {
     }
     fn RetrieveRequestedAttrs(
         &self,
-        _ulcount: u32,
-        _paattrvals: *mut TS_ATTRVAL,
+        count: u32,
+        attrs: *mut TS_ATTRVAL,
         pcfetched: *mut u32,
     ) -> Result<()> {
         unsafe {
             *pcfetched = 0;
+            if let Some(scope) = self.doc.scope.get().filter(|_| count > 0) {
+                let input: ITfInputScope = Scope(scope).into();
+                attrs.write(TS_ATTRVAL {
+                    idAttr: GUID_PROP_INPUTSCOPE,
+                    dwOverlapId: 0,
+                    varValue: input.cast::<IUnknown>()?.into(),
+                });
+                *pcfetched = 1;
+            }
         }
         Ok(())
     }
@@ -329,6 +369,26 @@ fn real_tsf_composition_in_middle_of_existing_text() -> Result<()> {
         )?;
         let ctx = context.unwrap();
         manager.Push(&ctx)?;
+        assert!(inspect(&ctx, client, true).is_some());
+        let (keys, live) = crate::service::Tip::test_keys(client);
+        doc.scope.set(Some(IS_PASSWORD));
+        assert!(inspect(&ctx, client, false).is_none());
+        for vk in [65, 49, 186, 16, 20, 32, 71, 191] {
+            let key = WPARAM(vk);
+            assert!(!keys.OnTestKeyDown(&ctx, key, LPARAM(0))?.as_bool());
+            assert!(!keys.OnKeyDown(&ctx, key, LPARAM(0))?.as_bool());
+            assert!(!keys.OnTestKeyUp(&ctx, key, LPARAM(0))?.as_bool());
+            assert!(!keys.OnKeyUp(&ctx, key, LPARAM(0))?.as_bool());
+        }
+        assert!(!live.english.get());
+        assert!(!live.engine.borrow().active());
+        assert!(live.pending.get().is_none() && live.queue.borrow().is_empty());
+        doc.scope.set(Some(IS_NUMERIC_PIN));
+        assert!(inspect(&ctx, client, true).is_none());
+        doc.scope.set(None);
+        assert!(inspect(&ctx, client, false).is_some());
+        drop(keys);
+        drop(live);
         let state = crate::service::Tip::test_state();
         let step = |preview: &str, start, end, commit: Option<&'static str>| -> Result<()> {
             let state = state.clone();

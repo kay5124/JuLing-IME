@@ -4,6 +4,7 @@ use crate::{installed::version, popup::Popup};
 use channel::{Channel, Handle};
 pub(crate) use client::Runtime;
 use juling_engine::{Engine, Preedit};
+use std::time::{Duration, Instant};
 use windows::{
     core::*,
     Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::*},
@@ -24,6 +25,22 @@ const ACTIVE: u32 = 8;
 const SHIFT_OK: u32 = 16;
 const INLINE: u32 = 0x494D_4537;
 const INLINE_ENGLISH: u32 = 0x494D_4538;
+const HAVE_STATUS: u32 = 1;
+const CAPS: u32 = 2;
+const FLASH: u32 = 4;
+const HIDE: u32 = 8;
+const CAPS_CHANGED: u32 = 16;
+
+fn status_label(full: bool, caps: bool, flash: bool) -> &'static str {
+    match (full, caps, flash) {
+        (false, true, _) => "半形 · 大寫",
+        (true, true, _) => "全形 · 大寫",
+        (false, false, true) => "半形 · 大寫關閉",
+        (true, false, true) => "全形 · 大寫關閉",
+        (true, false, false) => "全形",
+        (false, false, false) => "半形",
+    }
+}
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -127,9 +144,18 @@ fn serve_session(pipe: Channel, parent: Handle, build: [u32; 3]) -> Result<()> {
     response.snapshot(&engine, !view.is_empty());
     pipe.send(&response, &[], pipe.reply.0)?;
     let wait = [parent.0, pipe.stop.0, pipe.request.0];
+    let mut expires: Option<Instant> = None;
     loop {
-        let timeout = if view.is_empty() { 60_000 } else { INFINITE };
+        let timeout = match expires {
+            Some(end) => end.saturating_duration_since(Instant::now()).as_millis() as u32,
+            None if view.is_empty() => 60_000,
+            None => INFINITE,
+        };
         match unsafe { MsgWaitForMultipleObjects(Some(&wait), false, timeout, QS_ALLINPUT) }.0 {
+            258 if expires.take().is_some() => {
+                popup.hide();
+                continue;
+            }
             0 | 1 | 258 => return Ok(()),
             2 => (),
             3 => {
@@ -151,6 +177,9 @@ fn serve_session(pipe: Channel, parent: Handle, build: [u32; 3]) -> Result<()> {
         response.op = request.op;
         response.key = 0;
         let mut text = None;
+        if expires.take().is_some() {
+            popup.hide();
+        }
         match request.op {
             PRESS if response.wants(request.key) => {
                 let k = request.key;
@@ -159,17 +188,31 @@ fn serve_session(pipe: Channel, parent: Handle, build: [u32; 3]) -> Result<()> {
                     text = response.preview(&request, &engine);
                 }
             }
+            SHOW if request.flags & HIDE != 0 => popup.hide(),
             SHOW => {
                 popup.set_horizontal(engine.horizontal());
                 let at = POINT {
                     x: request.x,
                     y: request.y,
                 };
-                popup.show_input(
-                    &engine.popup_text(request.key == INLINE),
-                    Some(at),
-                    engine.width_label(),
-                );
+                let flash = request.flags & FLASH != 0 && view.is_empty();
+                if flash {
+                    expires = Some(Instant::now() + Duration::from_millis(950));
+                }
+                let hint = if flash || engine.preedit().is_some() {
+                    status_label(
+                        engine.full_width(),
+                        request.flags & CAPS != 0,
+                        flash && request.flags & CAPS_CHANGED != 0,
+                    )
+                } else {
+                    ""
+                };
+                if request.flags & HAVE_STATUS == 0 && at.x == 0 && (0..=32).contains(&at.y) {
+                    popup.hide();
+                } else {
+                    popup.show_input(&engine.popup_text(request.key == INLINE), Some(at), hint);
+                }
             }
             CLEAR => engine.clear(),
             REFRESH => engine.refresh_mode(),
