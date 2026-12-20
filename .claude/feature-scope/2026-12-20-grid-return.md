@@ -11,10 +11,10 @@
 ## 資料層
 - [-] 不做：無設定變更或資料搬移。
 ## 後端
-- [ ] native/engine/src/ 和 native/engine/tests/keys.rs 驗證跨頁與短欄返回、重新讀取橫排偏好。
+- [x] native/engine/src/ 和 native/engine/tests/keys.rs 驗證跨頁與短欄返回、重新讀取橫排偏好。
 ## 前端
-- [ ] native/src/bridge/client/tests.rs 驗證兩種排列的實際候選窗展開與收合。
+- [x] native/src/bridge/client/tests.rs 驗證兩種排列的實際候選窗展開與收合。
 ## 配置與文件
-- [ ] README.md、package.json、native 各 Cargo 版本、installer/JuLing.iss 及 installer/notes/v0.7.7.md 同步說明及版本。
+- [x] README.md、package.json、native 各 Cargo 版本、installer/JuLing.iss 及 installer/notes/v0.7.7.md 同步說明及版本。
 ## 舊旗標盤點
 - horizontal 保留單列排列偏好，expanded 僅限本次選字。

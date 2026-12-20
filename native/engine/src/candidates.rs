@@ -37,20 +37,36 @@ impl Candidates {
         self.cursor - self.cursor % GRID_SIZE
     }
 
+    pub fn move_choice(&mut self, direction: Move) {
+        let before = self.cursor;
+        move_cursor(&mut self.cursor, self.words.len(), direction);
+        if self.cursor != before {
+            self.clamped_from = None;
+        }
+    }
+
     pub fn navigate_grid(&mut self, action: GridAction) {
         let start = self.grid_start();
         match action {
             GridAction::Expand => self.expanded = true,
-            GridAction::Left if self.cursor < start + PAGE_SIZE => self.expanded = false,
-            GridAction::Left => self.cursor -= PAGE_SIZE,
+            GridAction::Left if self.cursor < PAGE_SIZE => self.expanded = false,
+            GridAction::Left => {
+                self.cursor = self.clamped_from.take().unwrap_or(self.cursor - PAGE_SIZE);
+            }
             GridAction::Right => {
                 if page_start(self.cursor) + PAGE_SIZE < self.words.len() {
-                    self.cursor = (self.cursor + PAGE_SIZE).min(self.words.len() - 1);
+                    let next = self.cursor + PAGE_SIZE;
+                    self.clamped_from = (next >= self.words.len()).then_some(self.cursor);
+                    self.cursor = next.min(self.words.len() - 1);
                 }
             }
-            GridAction::Previous => self.cursor = start.saturating_sub(GRID_SIZE),
+            GridAction::Previous => {
+                self.clamped_from = None;
+                self.cursor = start.saturating_sub(GRID_SIZE);
+            }
             GridAction::Next => {
                 if start + GRID_SIZE < self.words.len() {
+                    self.clamped_from = None;
                     self.cursor = start + GRID_SIZE;
                 }
             }

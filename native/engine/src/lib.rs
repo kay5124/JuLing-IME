@@ -257,7 +257,7 @@ impl Engine {
                     candidates::move_cursor(&mut cursor, len, direction);
                     self.prediction_cursor = Some(cursor);
                 } else if let Some(choices) = &mut self.candidates {
-                    candidates::move_cursor(&mut choices.cursor, choices.words.len(), direction);
+                    choices.move_choice(direction);
                 }
             }
             Action::MoveComposition(forward) => self.composition.move_cursor(forward),
@@ -375,7 +375,7 @@ impl Engine {
             self.reset_predictions();
         }
         match read_horizontal(&self.dir) {
-            Ok(value) => self.set_horizontal(value),
+            Ok(value) => self.horizontal = value,
             Err(_) => self.notice = Some("無法讀取候選排列設定".into()),
         }
         match read_full_width(&self.dir) {
@@ -422,16 +422,7 @@ impl Engine {
 
     pub fn toggle_horizontal(&mut self) {
         if self.save_switch(save_horizontal(&self.dir, !self.horizontal), "候選排列") {
-            self.set_horizontal(!self.horizontal);
-        }
-    }
-
-    fn set_horizontal(&mut self, value: bool) {
-        self.horizontal = value;
-        if value {
-            if let Some(choices) = &mut self.candidates {
-                choices.expanded = false;
-            }
+            self.horizontal = !self.horizontal;
         }
     }
 
@@ -629,10 +620,8 @@ impl Engine {
             };
         }
         if let Some(choices) = &self.candidates {
-            if !self.horizontal {
-                if let Some(action) = choices.grid_action(vk, shift) {
-                    return Some(Action::Grid(action));
-                }
+            if let Some(action) = choices.grid_action(vk, shift) {
+                return Some(Action::Grid(action));
             }
             return match vk {
                 ENTER | SPACE => Some(Action::Choose(None)),

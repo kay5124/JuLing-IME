@@ -20,6 +20,7 @@ pub struct Candidates {
     pub words: Vec<Word>,
     pub cursor: usize,
     pub expanded: bool,
+    pub clamped_from: Option<usize>,
 }
 
 #[derive(Default)]
@@ -359,6 +360,7 @@ impl Composition {
             words: choices,
             cursor: 0,
             expanded: false,
+            clamped_from: None,
         }
     }
 
@@ -527,6 +529,7 @@ fn grid_needs_a_second_column_and_clamps_incomplete_columns() {
         words: vec![word.clone(); 9],
         cursor: 8,
         expanded: false,
+        clamped_from: None,
     };
     assert!(list.grid_action(RIGHT, false).is_none());
     list.words.push(word);
@@ -539,7 +542,21 @@ fn grid_needs_a_second_column_and_clamps_incomplete_columns() {
     list.navigate_grid(GridAction::Right);
     assert_eq!(list.cursor, 9);
     list.navigate_grid(GridAction::Left);
-    assert_eq!(list.cursor, 0);
+    assert_eq!(list.cursor, 8);
+
+    list.words.resize(29, list.words[0].clone());
+    list.navigate_grid(GridAction::Right);
+    list.navigate_grid(GridAction::Right);
+    assert_eq!(list.cursor, 26);
+    list.navigate_grid(GridAction::Right);
+    assert_eq!(list.cursor, 28);
+    list.navigate_grid(GridAction::Left);
+    assert!(list.expanded);
+    assert_eq!(list.cursor, 26);
+    list.navigate_grid(GridAction::Right);
+    list.move_choice(candidates::Move::Back);
+    list.navigate_grid(GridAction::Left);
+    assert_eq!(list.cursor, 18);
 }
 
 fn utf16_offset(path: &[Word], syllable: usize, round_up: bool) -> usize {
