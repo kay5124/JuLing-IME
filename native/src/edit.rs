@@ -272,7 +272,10 @@ impl ITfEditSession_Impl for Reposition_Impl {
             }
             let inline = state.inline.borrow().is_some();
             if let Ok(mut engine) = state.engine.try_borrow_mut() {
-                engine.show(&state.popup, Some(point), inline)?;
+                let result = engine.show(&state.popup, Some(point), inline);
+                drop(engine);
+                state.sync_icon();
+                result?;
             }
         }
         Ok(())

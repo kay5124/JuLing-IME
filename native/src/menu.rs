@@ -50,11 +50,14 @@ impl Menu {
         &self,
         save: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        self.state
+        let result = self
+            .state
             .engine
             .try_borrow_mut()
             .map_err(|_| std::io::ErrorKind::ResourceBusy)?
-            .change_memory(save)
+            .change_memory(save);
+        self.state.sync_icon();
+        result
     }
 
     fn toggle_memory(&self) -> Result<()> {
@@ -88,7 +91,7 @@ impl Menu {
             .try_borrow_mut()
             .map_err(|_| Error::from(E_UNEXPECTED))?;
         engine.refresh_mode();
-        Ok(Status {
+        let status = Status {
             simple: engine.simplified(),
             auto: engine.auto_select(),
             mixed: engine.mixed_input(),
@@ -98,7 +101,10 @@ impl Menu {
             english: self.state.english.get(),
             width: engine.width_label(),
             version: engine.version().to_owned(),
-        })
+        };
+        drop(engine);
+        self.state.sync_icon();
+        Ok(status)
     }
 }
 
@@ -342,21 +348,10 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
         Ok(())
     }
     fn GetIcon(&self) -> Result<HICON> {
-        let name = if self.state.english.get()
-            || self
-                .state
-                .engine
-                .try_borrow()
-                .is_ok_and(|e| e.english_segment())
-        {
+        let mode = self.state.bar_mode()?;
+        let name = if mode.english {
             "eng.ico"
-        } else if self
-            .state
-            .engine
-            .try_borrow()
-            .map_err(|_| E_UNEXPECTED)?
-            .simplified()
-        {
+        } else if mode.simplified {
             "simC.ico"
         } else {
             "traC.ico"
@@ -366,15 +361,15 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
         unsafe { LoadImageW(None, &file, IMAGE_ICON, 16, 16, LR_LOADFROMFILE).map(|h| HICON(h.0)) }
     }
     fn GetText(&self) -> Result<BSTR> {
-        let engine = self.state.engine.try_borrow().map_err(|_| E_UNEXPECTED)?;
-        let language = if self.state.english.get() || engine.english_segment() {
+        let mode = self.state.bar_mode()?;
+        let language = if mode.english {
             "英"
-        } else if engine.simplified() {
+        } else if mode.simplified {
             "簡"
         } else {
             "繁"
         };
-        let width = if engine.full_width() { "全" } else { "半" };
+        let width = if mode.full_width { "全" } else { "半" };
         Ok(BSTR::from(format!("{language}{width}").as_str()))
     }
 }
@@ -385,6 +380,7 @@ impl ITfSource_Impl for Menu_Impl {
             return Err(E_NOINTERFACE.into());
         }
         self.state.sink.replace(Some(object.ok()?.cast()?));
+        self.state.update_icon();
         Ok(1)
     }
     fn UnadviseSink(&self, cookie: u32) -> Result<()> {

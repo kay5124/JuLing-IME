@@ -167,11 +167,11 @@ impl Runtime {
 
     fn send(&mut self, op: u32, key: u32, pos: POINT, flags: u32) -> Result<Option<String>> {
         self.flashing = flags & FLASH != 0;
-        let answer = self
-            .remote
-            .as_mut()
-            .ok_or(E_FAIL)?
-            .send(op, key, pos, flags);
+        let session = self.remote.as_mut().ok_or(E_FAIL)?;
+        let answer = session.send(op, key, pos, flags);
+        if op == REFRESH && !self.local.mixed_input() {
+            session.english_segment = false;
+        }
         if answer.is_err() {
             self.disconnect();
             self.retry = Some(Instant::now());

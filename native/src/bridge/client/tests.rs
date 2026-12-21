@@ -204,6 +204,18 @@ fn upgrade_without_restarting_host() {
     press(&mut rt, 65);
     assert_eq!(rt.preedit().unwrap().text, "中國a");
     press(&mut rt, 8);
+    juling_engine::save_mixed_input(&dir, false).unwrap();
+    rt.refresh_mode();
+    assert!(!rt.english_segment());
+    juling_engine::save_mixed_input(&dir, true).unwrap();
+    rt.refresh_mode();
+    let displayed_english = rt.english_segment();
+    press(&mut rt, 85);
+    assert_eq!(rt.preedit().unwrap().text, "中國ㄧ");
+    assert!(!displayed_english);
+    press(&mut rt, 8);
+    press(&mut rt, 16);
+    assert!(rt.english_segment());
     press(&mut rt, 16);
     assert!(!rt.english_segment());
     press(&mut rt, 37);
@@ -359,6 +371,7 @@ fn upgrade_without_restarting_host() {
         "phrases.txt",
         "width.txt",
         "mode.txt",
+        "mixed-input.txt",
         "horizontal.txt",
         "selection-memory.txt",
         ".selection-memory.lock",

@@ -1,4 +1,5 @@
 use super::*;
+mod language;
 
 #[derive(Default)]
 struct Document {
@@ -440,6 +441,7 @@ fn real_tsf_composition_in_middle_of_existing_text() -> Result<()> {
         let ctx = context.unwrap();
         manager.Push(&ctx)?;
         assert!(inspect(&ctx, client, true).is_ok());
+        language::check_language_bar(&ctx, client)?;
         check_english_passthrough(&ctx, client, &doc)?;
         let (keys, live) = crate::service::Tip::test_keys(client);
         let target = Target {

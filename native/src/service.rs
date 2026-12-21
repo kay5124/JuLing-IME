@@ -17,6 +17,13 @@ pub(crate) fn caps_lock() -> bool {
     unsafe { GetKeyState(20) & 1 != 0 }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct BarMode {
+    pub english: bool,
+    pub simplified: bool,
+    pub full_width: bool,
+}
+
 pub struct State {
     pub(crate) class: GUID,
     secure: Cell<bool>,
@@ -31,6 +38,8 @@ pub struct State {
     pub client: Cell<u32>,
     pub manager: RefCell<Option<ITfThreadMgr>>,
     pub sink: RefCell<Option<ITfLangBarItemSink>>,
+    last_icon: Cell<Option<BarMode>>,
+    retry_icon: Cell<bool>,
 }
 
 impl State {
@@ -40,25 +49,44 @@ impl State {
         self.pending.set(None);
         self.queue.borrow_mut().clear();
         self.origin.take();
-        let mut changed_segment = false;
         if let Ok(mut e) = self.engine.try_borrow_mut() {
-            changed_segment = e.english_segment();
             e.clear();
         }
-        if changed_segment {
-            self.update_icon();
-        }
+        self.sync_icon();
         self.popup.hide();
         if let Some(current) = inline {
             current.cancel(self.client.get());
         }
     }
 
+    pub(crate) fn bar_mode(&self) -> Result<BarMode> {
+        let engine = self.engine.try_borrow().map_err(|_| E_UNEXPECTED)?;
+        Ok(BarMode {
+            english: self.english.get() || engine.english_segment(),
+            simplified: engine.simplified(),
+            full_width: engine.full_width(),
+        })
+    }
+
+    pub(crate) fn sync_icon(&self) {
+        if self.last_icon.get() != self.bar_mode().ok() {
+            self.update_icon();
+        }
+    }
+
     pub fn update_icon(&self) {
+        self.notify_icon(true);
+    }
+
+    fn notify_icon(&self, allow_retry: bool) {
+        self.retry_icon.set(false);
         let sink = self.sink.borrow().clone();
         if let Some(sink) = sink {
-            unsafe {
-                let _ = sink.OnUpdate(TF_LBI_TEXT | TF_LBI_ICON | TF_LBI_TOOLTIP);
+            let mode = self.bar_mode().ok();
+            self.last_icon.set(mode);
+            let flags = TF_LBI_TEXT | TF_LBI_ICON | TF_LBI_TOOLTIP;
+            if mode.is_none() || unsafe { sink.OnUpdate(flags) }.is_err() {
+                self.retry_icon.set(allow_retry);
             }
         }
     }
@@ -186,6 +214,8 @@ impl Tip {
                 client: Cell::new(0),
                 manager: RefCell::default(),
                 sink: RefCell::default(),
+                last_icon: Cell::default(),
+                retry_icon: Cell::default(),
             }),
             menu: RefCell::default(),
             cookie: Cell::default(),
@@ -374,6 +404,8 @@ impl Tip_Impl {
             engine.refresh_mode();
         }
         let _ = engine.feedback(&self.state.popup, at, inline, caps_lock(), caps_changed);
+        drop(engine);
+        self.state.sync_icon();
     }
 
     fn track_shift(&self, ctx: Option<&ITfContext>, k: Key, l: LPARAM) -> bool {
@@ -399,7 +431,10 @@ impl Tip_Impl {
         self.state.reset();
     }
 
-    fn pass_english_down(&self, k: Key) -> bool {
+    fn pass_key_down(&self, k: Key) -> bool {
+        if self.state.retry_icon.get() {
+            self.state.notify_icon(false);
+        }
         if !self.state.english.get() || !k.pass_in_english() || !self.idle() {
             return false;
         }
@@ -446,7 +481,7 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
     }
     fn OnTestKeyDown(&self, ctx: Ref<ITfContext>, w: WPARAM, l: LPARAM) -> Result<BOOL> {
         let k = Key::read(w);
-        if self.pass_english_down(k) || self.field(ctx.as_ref(), k, false).is_none() {
+        if self.pass_key_down(k) || self.field(ctx.as_ref(), k, false).is_none() {
             return Ok(false.into());
         }
         if k.shift_key() {
@@ -477,7 +512,7 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
     }
     fn OnKeyDown(&self, ctx: Ref<ITfContext>, w: WPARAM, l: LPARAM) -> Result<BOOL> {
         let k = Key::read(w);
-        if self.pass_english_down(k) {
+        if self.pass_key_down(k) {
             return Ok(false.into());
         }
         let Some(field) = self.field(ctx.as_ref(), k, k.width()) else {
