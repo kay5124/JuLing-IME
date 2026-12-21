@@ -100,6 +100,7 @@ try {
     foreach ($slot in 1, 2) {
         Invoke-FileInstall
         $dir = Join-Path $sandbox "versions\$Version-$slot"
+        if ($slot -eq 1) { & "$PSScriptRoot\runtime.ps1" -Directory $dir }
         $shell = New-Object -ComObject WScript.Shell
         $files = @(Get-ChildItem -LiteralPath "$sandbox\menu" -Filter '*.lnk' -File -Force)
         if ($files.Count -ne 3) { throw "Expected three shortcuts, got $($files.Count) at install $slot" }
