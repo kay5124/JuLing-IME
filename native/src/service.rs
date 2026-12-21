@@ -294,6 +294,12 @@ impl Key {
     fn width(self) -> bool {
         !self.ctrl && self.shift && self.vk == 32
     }
+    fn shortcut(self) -> bool {
+        self.toggle() || self.editor() || self.width()
+    }
+    fn pass_in_english(self) -> bool {
+        !self.shift_key() && (self.other || !self.shortcut())
+    }
     pub(crate) fn shift_key(self) -> bool {
         matches!(self.vk, 16 | 160 | 161)
     }
@@ -312,10 +318,27 @@ impl Key {
 }
 
 impl Tip_Impl {
+    fn idle(&self) -> bool {
+        self.state.origin.borrow().is_none()
+            && self.state.pending.get().is_none()
+            && self.state.inline.borrow().is_none()
+    }
+
     fn field(&self, ctx: Option<&ITfContext>, key: Key, locate: bool) -> Option<edit::Field> {
         if let Some(ctx) = ctx.filter(|_| !self.state.secure.get()) {
             match edit::inspect(ctx, self.state.client.get(), locate) {
                 Ok(field) => return Some(field),
+                Err(e)
+                    if key.shift_key()
+                        && self.idle()
+                        && matches!(
+                            e.code(),
+                            TF_E_NOSELECTION | TF_E_LOCKED | TF_E_SYNCHRONOUS | E_NOTIMPL
+                        )
+                        && !edit::blocked(ctx) =>
+                {
+                    return Some(edit::Field { at: None });
+                }
                 Err(e)
                     if matches!(e.code(), TF_E_LOCKED | TF_E_SYNCHRONOUS)
                         && self
@@ -325,12 +348,7 @@ impl Tip_Impl {
                             .as_ref()
                             .is_some_and(|t| t.matches(ctx)) =>
                 {
-                    if key.shift_key()
-                        || key.toggle()
-                        || key.editor()
-                        || key.width()
-                        || key.vk == 20
-                    {
+                    if key.shift_key() || key.shortcut() || key.vk == 20 {
                         self.shift.set(false);
                         return None;
                     }
@@ -381,11 +399,22 @@ impl Tip_Impl {
         self.state.reset();
     }
 
+    fn pass_english_down(&self, k: Key) -> bool {
+        if !self.state.english.get() || !k.pass_in_english() || !self.idle() {
+            return false;
+        }
+        self.shift.set(false);
+        if self.swallow_up.get() == Some(k.vk) {
+            self.swallow_up.set(None);
+        }
+        true
+    }
+
     fn interested(&self, ctx: &ITfContext, k: Key) -> bool {
         if self.state.secure.get() || k.other || edit::blocked(ctx) {
             return false;
         }
-        if k.toggle() || k.editor() || k.width() {
+        if k.shortcut() {
             return true;
         }
         if self.state.english.get() {
@@ -417,7 +446,7 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
     }
     fn OnTestKeyDown(&self, ctx: Ref<ITfContext>, w: WPARAM, l: LPARAM) -> Result<BOOL> {
         let k = Key::read(w);
-        if self.field(ctx.as_ref(), k, false).is_none() {
+        if self.pass_english_down(k) || self.field(ctx.as_ref(), k, false).is_none() {
             return Ok(false.into());
         }
         if k.shift_key() {
@@ -448,6 +477,9 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
     }
     fn OnKeyDown(&self, ctx: Ref<ITfContext>, w: WPARAM, l: LPARAM) -> Result<BOOL> {
         let k = Key::read(w);
+        if self.pass_english_down(k) {
+            return Ok(false.into());
+        }
         let Some(field) = self.field(ctx.as_ref(), k, k.width()) else {
             return Ok(false.into());
         };
@@ -473,7 +505,7 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
             return Ok(false.into());
         }
         let repeat = l.0 & (1 << 30) != 0;
-        if repeat && (k.editor() || k.toggle() || k.width() || k.vk == 13 || k.vk == 186) {
+        if repeat && (k.shortcut() || k.vk == 13 || k.vk == 186) {
             return Ok(true.into());
         }
         self.swallow_up.set(Some(k.vk));
@@ -523,6 +555,13 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
     }
     fn OnKeyUp(&self, ctx: Ref<ITfContext>, w: WPARAM, _: LPARAM) -> Result<BOOL> {
         let k = Key::read(w);
+        if self.state.english.get()
+            && self.idle()
+            && !k.shift_key()
+            && self.swallow_up.get() != Some(k.vk)
+        {
+            return Ok(false.into());
+        }
         if self.field(ctx.as_ref(), k, false).is_none() {
             return Ok(false.into());
         }
@@ -574,6 +613,33 @@ impl ITfThreadMgrEventSink_Impl for Tip_Impl {
     fn OnPopContext(&self, _: Ref<ITfContext>) -> Result<()> {
         self.cancel();
         Ok(())
+    }
+}
+
+#[test]
+fn english_leaves_shifted_text_and_application_shortcuts_to_the_host() {
+    for vk in [65, 90, 49, 57, 186, 191] {
+        let key = Key::test_plain(vk);
+        assert!(key.pass_in_english());
+        assert!(Key { shift: true, ..key }.pass_in_english());
+        assert!(Key { ctrl: true, ..key }.pass_in_english());
+    }
+    for vk in [16, 160, 161] {
+        assert!(!Key::test_plain(vk).pass_in_english());
+    }
+    for vk in [32, 71, 186] {
+        let shortcut = Key {
+            vk,
+            shift: true,
+            ctrl: vk != 32,
+            other: false,
+        };
+        assert!(!shortcut.pass_in_english());
+        assert!(Key {
+            other: true,
+            ..shortcut
+        }
+        .pass_in_english());
     }
 }
 

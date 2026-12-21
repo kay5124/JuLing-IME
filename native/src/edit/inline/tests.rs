@@ -7,6 +7,8 @@ struct Document {
     truncate: Cell<bool>,
     scope: Cell<Option<InputScope>>,
     locked: Cell<bool>,
+    lock_requests: Cell<usize>,
+    no_selection: Cell<bool>,
 }
 
 #[implement(ITfInputScope)]
@@ -55,6 +57,7 @@ impl ITextStoreACP_Impl for TextStore_Impl {
         Ok(())
     }
     fn RequestLock(&self, dwlockflags: u32) -> Result<HRESULT> {
+        self.doc.lock_requests.set(self.doc.lock_requests.get() + 1);
         if self.doc.locked.get() {
             return Ok(TS_E_SYNCHRONOUS);
         }
@@ -90,7 +93,7 @@ impl ITextStoreACP_Impl for TextStore_Impl {
     ) -> Result<()> {
         unsafe {
             *pselection = self.doc.selection.get();
-            *pcfetched = 1;
+            *pcfetched = u32::from(!self.doc.no_selection.get());
         }
         Ok(())
     }
@@ -341,6 +344,69 @@ impl ITfEditSession_Impl for Step_Impl {
     }
 }
 
+unsafe fn check_english_passthrough(ctx: &ITfContext, client: u32, doc: &Document) -> Result<()> {
+    let (keys, live) = crate::service::Tip::test_keys(client);
+    let tap_shift = |shift| -> Result<()> {
+        let key = WPARAM(shift);
+        assert!(keys.OnTestKeyDown(ctx, key, LPARAM(0))?.as_bool());
+        assert!(keys.OnKeyDown(ctx, key, LPARAM(0))?.as_bool());
+        assert!(keys.OnTestKeyUp(ctx, key, LPARAM(0))?.as_bool());
+        assert!(keys.OnKeyUp(ctx, key, LPARAM(0))?.as_bool());
+        Ok(())
+    };
+    tap_shift(160)?;
+    assert!(live.english.get());
+    let locks = doc.lock_requests.get();
+    for vk in [65, 90, 48, 57, 96, 186, 191, 32, 8, 13, 17, 18, 91] {
+        let key = WPARAM(vk);
+        assert!(!keys.OnTestKeyDown(ctx, key, LPARAM(0))?.as_bool());
+        assert!(!keys.OnKeyDown(ctx, key, LPARAM(0))?.as_bool());
+        assert!(!keys.OnTestKeyUp(ctx, key, LPARAM(0))?.as_bool());
+        assert!(!keys.OnKeyUp(ctx, key, LPARAM(0))?.as_bool());
+    }
+    assert_eq!(doc.lock_requests.get(), locks);
+    assert!(live.origin.borrow().is_none() && !live.engine.borrow().active());
+    assert!(live.pending.get().is_none() && live.queue.borrow().is_empty());
+    let shift = WPARAM(16);
+    assert!(keys.OnKeyDown(ctx, shift, LPARAM(0))?.as_bool());
+    assert!(!keys.OnTestKeyDown(ctx, WPARAM(65), LPARAM(0))?.as_bool());
+    assert!(!keys.OnTestKeyUp(ctx, shift, LPARAM(0))?.as_bool());
+    assert!(live.english.get());
+    tap_shift(161)?;
+    assert!(!live.english.get());
+    doc.no_selection.set(true);
+    assert_eq!(
+        inspect(ctx, client, false).err().unwrap().code(),
+        TF_E_NOSELECTION
+    );
+    tap_shift(16)?;
+    let locks = doc.lock_requests.get();
+    assert!(!keys.OnTestKeyDown(ctx, WPARAM(65), LPARAM(0))?.as_bool());
+    assert_eq!(doc.lock_requests.get(), locks);
+    doc.no_selection.set(false);
+    assert!(live.english.get());
+    assert!(!keys.OnTestKeyDown(ctx, WPARAM(65), LPARAM(0))?.as_bool());
+    tap_shift(160)?;
+    doc.locked.set(true);
+    assert!(matches!(
+        inspect(ctx, client, false).err().unwrap().code(),
+        TF_E_SYNCHRONOUS | TF_E_LOCKED
+    ));
+    tap_shift(161)?;
+    doc.locked.set(false);
+    assert!(live.english.get());
+    assert!(!keys.OnTestKeyDown(ctx, WPARAM(65), LPARAM(0))?.as_bool());
+    assert!(keys.OnKeyDown(ctx, shift, LPARAM(0))?.as_bool());
+    doc.scope.set(Some(IS_PASSWORD));
+    assert!(!keys.OnTestKeyUp(ctx, shift, LPARAM(0))?.as_bool());
+    assert!(!keys.OnKeyUp(ctx, shift, LPARAM(0))?.as_bool());
+    assert!(live.english.get());
+    doc.scope.set(None);
+    tap_shift(16)?;
+    assert!(keys.OnTestKeyDown(ctx, WPARAM(65), LPARAM(0))?.as_bool());
+    Ok(())
+}
+
 #[test]
 fn real_tsf_composition_in_middle_of_existing_text() -> Result<()> {
     unsafe {
@@ -374,6 +440,7 @@ fn real_tsf_composition_in_middle_of_existing_text() -> Result<()> {
         let ctx = context.unwrap();
         manager.Push(&ctx)?;
         assert!(inspect(&ctx, client, true).is_ok());
+        check_english_passthrough(&ctx, client, &doc)?;
         let (keys, live) = crate::service::Tip::test_keys(client);
         let target = Target {
             focus: Focus::now(),

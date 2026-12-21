@@ -225,13 +225,11 @@ pub fn inspect(ctx: &ITfContext, client: u32, locate: bool) -> Result<Field> {
         result: result.clone(),
     }
     .into();
-    unsafe {
-        ctx.RequestEditSession(client, &session, TF_ES_SYNC | TF_ES_READ)?
-            .ok()?;
-    }
+    let read = unsafe { ctx.RequestEditSession(client, &session, TF_ES_SYNC | TF_ES_READ) };
     if Focus::now() != focus {
         return Err(TF_E_DISCONNECTED.into());
     }
+    read?.ok()?;
     result.get().ok_or_else(|| TF_E_READONLY.into())
 }
 
