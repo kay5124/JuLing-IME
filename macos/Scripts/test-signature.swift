@@ -54,4 +54,30 @@ try run(file: exe, expectSuccess: true)
 let badAsset = fixture.appendingPathComponent("dist/other.bin")
 try Data("abc".utf8).write(to: badAsset)
 try run(keys, file: badAsset, expectSuccess: false)
-print("已驗證雙平台簽章格式、錯誤私鑰、內容變更、非法檔名與截斷簽章。")
+
+let repoRoot = source.deletingLastPathComponent().deletingLastPathComponent()
+let repoPubHex = try String(contentsOf: repoRoot.appendingPathComponent("native/updater/public-key.hex"), encoding: .utf8)
+    .trimmingCharacters(in: .whitespacesAndNewlines)
+let repoPubBytes = Data(stride(from: 0, to: repoPubHex.count, by: 2).compactMap {
+    UInt8(repoPubHex.dropFirst($0).prefix(2), radix: 16)
+})
+let repoPub = try P256.Signing.PublicKey(x963Representation: repoPubBytes)
+let releaseTest = try String(contentsOf: repoRoot.appendingPathComponent("tests/release.ps1"), encoding: .utf8)
+func capture(_ pattern: String, in text: String) -> String? {
+    guard let regex = try? NSRegularExpression(pattern: pattern),
+          let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+          let range = Range(match.range(at: 1), in: text) else { return nil }
+    return String(text[range])
+}
+guard let sampleB64 = capture(#"FromBase64String\('([^']+)'\)"#, in: releaseTest),
+      let sampleDigest = capture(#"\$digest\s*=\s*'([0-9a-f]{64})'"#, in: releaseTest),
+      let sampleSigBytes = Data(base64Encoded: sampleB64),
+      sampleSigBytes.count == 64 else {
+    preconditionFailure("無法解析 tests/release.ps1 的更新簽章測試樣本")
+}
+let sampleSig = try P256.Signing.ECDSASignature(rawRepresentation: sampleSigBytes)
+let sampleMsg = Data("v0.5.0 JuLing-IME-Setup.exe \(sampleDigest)".utf8)
+precondition(repoPub.isValidSignature(sampleSig, for: sampleMsg),
+             "tests/release.ps1 的 $sample 簽章與 native/updater/public-key.hex 不符，輪換公鑰時請同步重簽測試樣本")
+
+print("已驗證雙平台簽章格式、錯誤私鑰、內容變更、非法檔名、截斷簽章與 Windows 測試樣本同步。")
