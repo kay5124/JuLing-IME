@@ -55,6 +55,34 @@ pub fn ascii(vk: u16, shift: bool) -> Option<u8> {
     Some(if shift { shifted } else { plain })
 }
 
+const SYMBOL_GROUPS: [&str; 14] = [
+    "「『（《〈【〔〖｛［([{<",
+    "」』）》〉】〕〗｝］)]}>",
+    "，、。；：？！．·,.;:?!",
+    "“”‘’〝〞\"'`",
+    "—…－＿─│–-_",
+    "＋－×÷＝≠≈±+=",
+    "／＼｜/\\|",
+    "～~",
+    "︿﹀︽︾^",
+    "＃#",
+    "＄$￥€",
+    "％%‰",
+    "＆&＠@",
+    "＊*※★☆●○◎",
+];
+
+pub fn related_symbols(text: &str) -> Option<&'static str> {
+    let mut chars = text.chars();
+    let symbol = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    SYMBOL_GROUPS
+        .into_iter()
+        .find(|group| group.contains(symbol))
+}
+
 pub fn punctuation(key: u8, ctrl: bool, full: bool) -> Option<&'static str> {
     use crate::dictionary::words;
 

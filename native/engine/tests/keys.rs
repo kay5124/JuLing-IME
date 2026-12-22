@@ -778,6 +778,81 @@ fn mixed_english_and_punctuation_stay_in_preedit_until_enter() {
 }
 
 #[test]
+fn down_on_brackets_lists_related_symbols_and_replaces_only_that_one() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "su3");
+    key(&mut engine, 0xDB);
+    key(&mut engine, 0xDD);
+    assert_preedit(&engine, "你「」", 3, 3);
+    key(&mut engine, DOWN);
+    assert_preedit(&engine, "你「」", 2, 3);
+    let popup = engine.inline_popup();
+    assert!(popup.starts_with("▶ 1. 」\n  2. 』\n  3. ）"), "{popup}");
+    key(&mut engine, b'2'.into());
+    assert_preedit(&engine, "你「』", 3, 3);
+    key(&mut engine, LEFT);
+    key(&mut engine, DOWN);
+    assert!(engine.inline_popup().starts_with("▶ 1. 「\n  2. 『"));
+    key(&mut engine, DOWN);
+    key(&mut engine, ENTER);
+    assert_preedit(&engine, "你『』", 2, 2);
+    key(&mut engine, DOWN);
+    key(&mut engine, ESC);
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("你『』"));
+    assert!(!dir.0.join("selection-memory.txt").exists());
+}
+
+#[test]
+fn every_punctuation_key_offers_choices_in_both_widths() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    for _ in 0..2 {
+        for vk in (0x30..=0x39).chain(0xBA..=0xC0).chain(0xDB..=0xDE) {
+            for (shift, ctrl) in [(false, false), (true, false), (false, true), (true, true)] {
+                engine.clear();
+                if !engine.wants(vk, shift, ctrl) {
+                    continue;
+                }
+                engine.press(vk, shift, ctrl);
+                let Some(before) = engine.preedit() else {
+                    continue;
+                };
+                if before.text.chars().any(|c| ('ㄅ'..='ㄩ').contains(&c)) {
+                    continue;
+                }
+                key(&mut engine, DOWN);
+                let count = engine.inline_popup().lines().count();
+                assert!(count > 1, "{} 沒有候選", before.text);
+                assert_eq!(engine.preedit().unwrap().text, before.text);
+            }
+        }
+        engine.clear();
+        engine.toggle_width();
+    }
+}
+
+#[test]
+fn navigation_without_choices_never_drops_the_composition() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    for vk in [UP, DOWN, LEFT, RIGHT, PAGE_UP, PAGE_DOWN] {
+        assert!(!engine.wants(vk, false, false));
+    }
+    engine.press(b'A'.into(), true, false);
+    for vk in [DOWN, UP, PAGE_UP, PAGE_DOWN] {
+        key(&mut engine, vk);
+        assert_preedit(&engine, "A", 1, 1);
+    }
+    engine.clear();
+    type_keys(&mut engine, "5j");
+    for vk in [DOWN, LEFT, RIGHT, PAGE_UP, PAGE_DOWN] {
+        key(&mut engine, vk);
+        assert_preedit(&engine, "ㄓㄨ", 2, 2);
+    }
+}
+
+#[test]
 fn shift_switch_preserves_unfinished_input_and_picker() {
     let dir = DataDir::sample();
     let mut engine = dir.engine();
@@ -1030,7 +1105,8 @@ fn completed_predictions_respect_cursor_cancel_and_typing() {
     key(&mut engine, LEFT);
     assert_preedit(&engine, "中國", 1, 1);
     assert!(engine.inline_popup().is_empty());
-    assert!(!engine.wants(UP, false, false));
+    key(&mut engine, UP);
+    assert_preedit(&engine, "中國", 1, 1);
     key(&mut engine, RIGHT);
     assert_eq!(suggestions(&engine), items);
     key(&mut engine, UP);
@@ -1059,7 +1135,9 @@ fn completed_prediction_keys_follow_the_current_input_and_setting() {
     key(&mut engine, TAB);
     engine.toggle_prediction();
     assert!(engine.inline_popup().is_empty());
-    assert!(!engine.wants(UP, false, false));
+    key(&mut engine, UP);
+    assert_preedit(&engine, "你好", 2, 2);
+    assert!(engine.inline_popup().is_empty());
     assert!(!engine.wants(TAB, false, false));
     engine.toggle_prediction();
     assert!(suggestions(&engine).iter().any(|item| item == "你好嗎"));

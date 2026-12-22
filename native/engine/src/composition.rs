@@ -47,6 +47,27 @@ impl Composition {
         self.has_completed() && self.pending.is_empty() && self.syllables[self.target()] != LITERAL
     }
 
+    pub fn can_choose_symbol(&self) -> bool {
+        self.pending.is_empty() && self.symbol_choices().is_some()
+    }
+
+    fn symbol_choices(&self) -> Option<Vec<Word>> {
+        let target = self.target();
+        if self.syllables.get(target) != Some(&LITERAL) {
+            return None;
+        }
+        let current = self.fixed.iter().find(|word| word.span.start == target)?;
+        let group = crate::keys::related_symbols(&current.text)?;
+        let others = group
+            .split_inclusive(|_: char| true)
+            .filter(|symbol| *symbol != current.text)
+            .map(|symbol| Word {
+                span: current.span.clone(),
+                text: Cow::Borrowed(symbol),
+            });
+        Some(std::iter::once(current.clone()).chain(others).collect())
+    }
+
     fn target(&self) -> usize {
         self.cursor.saturating_sub(1)
     }
@@ -202,7 +223,7 @@ impl Composition {
         self.selected.retain(|word| {
             word.span.end <= chosen.span.start || word.span.start >= chosen.span.end
         });
-        if self.memory.enabled {
+        if self.memory.enabled && self.syllables[chosen.span.start] != LITERAL {
             self.selected.push(chosen.clone());
         }
     }
@@ -385,6 +406,14 @@ impl Composition {
     }
 
     pub fn candidates(&self) -> Candidates {
+        if let Some(words) = self.symbol_choices() {
+            return Candidates {
+                words,
+                cursor: 0,
+                expanded: false,
+                clamped_from: None,
+            };
+        }
         let end = self.target() + 1;
         let begin = self.syllables[..end]
             .iter()

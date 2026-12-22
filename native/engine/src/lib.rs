@@ -78,6 +78,7 @@ enum Action {
     Component(usize, u16),
     Tone(u16),
     Punctuation(&'static str),
+    Ignore,
 }
 
 /// Composition text and its half-open selection in UTF-16 code units.
@@ -173,10 +174,12 @@ impl Engine {
                 | Action::Escape
                 | Action::Toggle
                 | Action::Width
+                | Action::Ignore
         ) {
             self.reset_predictions();
         }
         match action {
+            Action::Ignore => {}
             Action::Toggle => self.toggle(),
             Action::Width => self.toggle_width(),
             Action::OpenPicker => {
@@ -679,6 +682,9 @@ impl Engine {
             BACKSPACE if active => return Some(Action::Backspace),
             ENTER if active => return Some(Action::Commit),
             DOWN | SPACE if self.composition.can_choose() => return Some(Action::OpenCandidates),
+            DOWN if !shift && self.composition.can_choose_symbol() => {
+                return Some(Action::OpenCandidates);
+            }
             SPACE if active && self.composition.pending.is_empty() => {
                 return Some(Action::InsertAscii(b' '));
             }
@@ -692,6 +698,8 @@ impl Engine {
             {
                 return Some(Action::OpenPicker);
             }
+            // 組字中的方向鍵若放給應用程式，未確認的文字會被清掉。
+            _ if active && !shift && movement(vk).is_some() => return Some(Action::Ignore),
             _ => {}
         }
         let key = ascii?;
