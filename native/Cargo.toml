@@ -1,5 +1,5 @@
 [workspace]
-members = ["engine", "updater", "editor"]
+members = ["engine", "updater", "editor", "ffi"]
 resolver = "2"
 
 [package]

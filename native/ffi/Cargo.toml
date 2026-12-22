@@ -1,0 +1,11 @@
+[package]
+name = "juling_ffi"
+version = "0.7.10"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+juling_engine = { path = "../engine" }

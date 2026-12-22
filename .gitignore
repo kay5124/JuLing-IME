@@ -3,3 +3,5 @@ dist/
 node_modules/
 target/
 native/engine/Cargo.lock
+macos/.build/
+macos/.swiftpm/
