@@ -58,7 +58,10 @@ for cpu in "${architectures[@]}"; do
     args=(--package-path "$root/macos" --configuration "$configuration" --arch "$cpu")
     swift build "${args[@]}" --product JuLing
     path=$(swift build "${args[@]}" --show-bin-path)
-    binaries+=("$path/JuLing")
+    # Xcode 27 起兩種架構共用同一個輸出路徑，不先複製會被下一個架構覆蓋
+    cp "$path/JuLing" "$work/JuLing-$cpu"
+    lipo "$work/JuLing-$cpu" -verify_arch "$cpu"
+    binaries+=("$work/JuLing-$cpu")
     swiftc -target "$cpu-apple-macosx13.0" "$scripts/replace.swift" -o "$work/helper-$cpu"
     helpers+=("$work/helper-$cpu")
     swiftc -target "$cpu-apple-macosx13.0" "$scripts/launcher.swift" -o "$work/launcher-$cpu"
