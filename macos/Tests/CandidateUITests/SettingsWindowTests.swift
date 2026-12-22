@@ -114,6 +114,17 @@ final class SettingsWindowTests: XCTestCase {
                 $0.diagnostics.loadIfNeeded()
             }),
             ("about", .about, SettingsWindowController.initialSize, { await $0.update.check() }),
+            ("general-min", .general, SettingsWindowController.minimumSize, {
+                $0.preferences.set(.horizontal, true)
+            }),
+            ("library-batch-min", .library, SettingsWindowController.minimumSize, {
+                $0.library.toggleCheckAll()
+                $0.library.starChecked(true)
+            }),
+            ("diagnostics-min", .diagnostics, SettingsWindowController.minimumSize, {
+                $0.diagnostics.refresh()
+            }),
+            ("about-min", .about, SettingsWindowController.minimumSize, { await $0.update.check() }),
         ]
         let appearances: [(String, NSAppearance.Name, Bool)] = [
             ("light", .aqua, false), ("dark", .darkAqua, false),
