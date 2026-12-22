@@ -19,7 +19,7 @@ enum DiagnosticsService {
             let detail = exists ? (fm.isReadableFile(atPath: path) ? "可讀取" : "無法讀取") : "尚未建立"
             return DiagnosticFileStatus(name: name, exists: exists, detail: detail)
         }
-        let bundle = Bundle.main.bundleURL.standardizedFileURL
+        let bundle = JuLingPaths.inputMethodBundle(containing: Bundle.main.bundleURL)
         let installed = bundle.path == JuLingPaths.installedAppBundleURL.standardizedFileURL.path
         let writable = fm.isWritableFile(atPath: directory.path)
         let running = processes.map { "\($0.executableURL?.path ?? "JuLing")（PID \($0.processIdentifier)）" }
@@ -32,14 +32,15 @@ enum DiagnosticsService {
     }
 
     static func restartInputMethod() throws {
-        guard let url = Bundle.main.executableURL,
-              Bundle.main.bundleIdentifier == JuLingPaths.bundleIdentifier else {
+        let bundle = JuLingPaths.inputMethodBundle(containing: Bundle.main.bundleURL)
+        guard Bundle(url: bundle)?.bundleIdentifier == JuLingPaths.bundleIdentifier else {
             throw JuLingBackendError("請從句翎設定重新啟動輸入法")
         }
-        let active = processes.filter {
-            $0.processIdentifier != ProcessInfo.processInfo.processIdentifier &&
-            $0.executableURL == url && $0.activationPolicy == .prohibited
+        let path = JuLingPaths.executable(in: bundle).path
+        func running() -> [NSRunningApplication] {
+            processes.filter { $0.executableURL?.standardizedFileURL.path == path }
         }
+        let active = running()
         for process in active where !process.terminate() {
             throw JuLingBackendError("無法結束輸入法，請先切換其他輸入來源")
         }
@@ -48,9 +49,12 @@ enum DiagnosticsService {
             guard Date() < deadline else { throw JuLingBackendError("輸入法尚未結束，請稍後再試") }
             Thread.sleep(forTimeInterval: 0.05)
         }
-        if processes.contains(where: { $0.executableURL == url && $0.activationPolicy == .prohibited }) { return }
+        if !running().isEmpty { return }
         let task = Process()
-        task.executableURL = url
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        task.arguments = ["-n", "-g", bundle.path]
         try task.run()
+        task.waitUntilExit()
+        guard task.terminationStatus == 0 else { throw JuLingBackendError("無法重新啟動輸入法，請登出再登入") }
     }
 }

@@ -13,6 +13,42 @@ codesign --verify --deep --strict "$target"
 if [[ -d "$(dirname "$app")/句翎注音.app" ]]; then
     codesign --verify --deep --strict "$JULING_APPLICATIONS_DIR/句翎注音.app"
 fi
+settings="Contents/Helpers/JuLingSettings.app/Contents/MacOS/JuLingSettings"
+test -x "$target/$settings"
+swiftc - -o "$work/settings" <<'SWIFT'
+import AppKit
+NSApplication.shared.setActivationPolicy(.accessory)
+DispatchQueue.main.asyncAfter(deadline: .now() + 15) { exit(0) }
+NSApplication.shared.run()
+SWIFT
+swiftc - -o "$work/blocks-launch" <<'SWIFT'
+import Foundation
+typealias Copy = @convention(c) (Int32, CFString) -> Unmanaged<CFArray>?
+let services = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW)
+guard let symbol = dlsym(services, "_LSCopyApplicationsWithPath") else { exit(2) }
+let running = unsafeBitCast(symbol, to: Copy.self)(-2, CommandLine.arguments[1] as CFString)?.takeRetainedValue()
+exit((running as [AnyObject]? ?? []).isEmpty ? 1 : 0)
+SWIFT
+resolved=$(cd "$target" && pwd -P)
+cp "$work/settings" "$target/Contents/MacOS/Blocker"
+"$target/Contents/MacOS/Blocker" & blocker=$!
+sleep 1
+"$work/blocks-launch" "$resolved" || { echo '無法重現系統的輸入法存活判斷。' >&2; exit 1; }
+kill "$blocker"
+wait "$blocker" 2>/dev/null || true
+rm "$target/Contents/MacOS/Blocker"
+cp "$work/settings" "$target/$settings"
+"$target/Contents/MacOS/JuLing" --settings & settings_pid=$!
+sleep 1
+[[ "$(ps -p "$settings_pid" -o command=)" == *"/$settings --settings" ]] || { echo '設定沒有換成獨立程式。' >&2; exit 1; }
+blocked=0
+"$work/blocks-launch" "$resolved" || blocked=$?
+[[ $blocked == 1 ]] || { echo '設定視窗會讓系統不重新啟動輸入法。' >&2; exit 1; }
+bash "$scripts/install.sh" --app "$app"
+if kill -0 "$settings_pid" 2>/dev/null; then
+    echo '更新後舊設定視窗未結束。' >&2
+    exit 1
+fi
 printf 'import Foundation\nThread.sleep(forTimeInterval: 15)\n' | swiftc - -o "$work/JuLing"
 cp "$work/JuLing" "$target/Contents/MacOS/JuLing"
 "$target/Contents/MacOS/JuLing" & old=$!
@@ -93,6 +129,11 @@ for swift_file in (macos / "Scripts").glob("*.swift"):
         assert "NSApplication.shared" in text, f"{swift_file.name} 呼叫 Carbon TIS API 前必須初始化 NSApplication.shared"
 replace_src = (macos / "Scripts/replace.swift").read_text(encoding="utf-8")
 launcher = (macos / "Scripts/launcher.swift").read_text(encoding="utf-8")
+settings_info = plistlib.loads((macos / "Resources/SettingsInfo.plist").read_bytes())
+assert settings_info["CFBundleIdentifier"] != info["CFBundleIdentifier"], "設定程式不可與輸入法共用識別碼，否則更新後系統不會重新啟動輸入法"
+ime_main = (macos / "Sources/JuLingIME/main.swift").read_text(encoding="utf-8")
+assert "execv(" in ime_main and ime_main.index("execv(") < ime_main.index("NSApplication.shared"), "輸入法必須在建立 NSApplication 前把設定交給獨立程式，否則更新後開著的 App 會打不出字"
+assert "if exists { startInputMethod() }" in replace_src and '"-n", "-g"' in replace_src, "replace.swift 更新後必須主動開新的輸入法行程，否則開著的 App 會打不出字"
 for token in ("--keep-pid", "getppid()", 'action == "install"', "pid != keepPid"):
     assert token in replace_src, f"replace.swift 缺少 {token}"
 for token in (".juling-install.lock", "LOCK_EX | LOCK_NB", "O_NOFOLLOW", "SecTranslocateCreateOriginalPathForURL",

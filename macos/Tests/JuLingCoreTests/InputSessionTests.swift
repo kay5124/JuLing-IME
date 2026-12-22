@@ -36,6 +36,17 @@ final class InputSessionTests: XCTestCase {
         session.handle(keyCode: code, flags: flags, flagsChanged: true)
     }
 
+    func testSettingsAppResolvesBackToTheInputMethod() {
+        let app = URL(fileURLWithPath: "/tmp/Input Methods/JuLing.app")
+        let settings = JuLingPaths.settingsExecutable(in: app)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        XCTAssertEqual(settings.lastPathComponent, "JuLingSettings.app")
+        XCTAssertEqual(JuLingPaths.inputMethodBundle(containing: settings).path, app.path)
+        XCTAssertEqual(JuLingPaths.inputMethodBundle(containing: app).path, app.path)
+        XCTAssertEqual(JuLingSettingsTab.requested(by: ["JuLing", "--phrases"]), .library)
+        XCTAssertNil(JuLingSettingsTab.requested(by: ["JuLing"]))
+    }
+
     func testMapping() {
         let letters: [UInt16] = [0,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6]
         let numbers: [UInt16] = [29,18,19,20,21,23,22,26,28,25]

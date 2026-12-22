@@ -52,6 +52,7 @@ done
 export JULING_FFI_LIB_DIR="$work"
 lipo -create "${libraries[@]}" -output "$work/libjuling_ffi.a"
 binaries=()
+settings_binaries=()
 helpers=()
 launchers=()
 for cpu in "${architectures[@]}"; do
@@ -62,6 +63,10 @@ for cpu in "${architectures[@]}"; do
     cp "$path/JuLing" "$work/JuLing-$cpu"
     lipo "$work/JuLing-$cpu" -verify_arch "$cpu"
     binaries+=("$work/JuLing-$cpu")
+    swift build "${args[@]}" --product JuLingSettingsApp
+    cp "$path/JuLingSettingsApp" "$work/settings-$cpu"
+    lipo "$work/settings-$cpu" -verify_arch "$cpu"
+    settings_binaries+=("$work/settings-$cpu")
     swiftc -target "$cpu-apple-macosx13.0" "$scripts/replace.swift" -o "$work/helper-$cpu"
     helpers+=("$work/helper-$cpu")
     swiftc -target "$cpu-apple-macosx13.0" "$scripts/launcher.swift" -o "$work/launcher-$cpu"
@@ -75,8 +80,15 @@ cp "$work"/menu-*.tiff "$root/native/engine/LICENSE-McBopomofo.txt" "$resources/
 cp -R "$root"/macos/Resources/*.lproj "$resources/"
 plist="$app/Contents/Info.plist"
 cp "$root/macos/Resources/Info.plist" "$plist"
+settings_app="$app/Contents/Helpers/JuLingSettings.app"
+mkdir -p "$settings_app/Contents/MacOS" "$settings_app/Contents/Resources"
+lipo -create "${settings_binaries[@]}" -output "$settings_app/Contents/MacOS/JuLingSettings"
+cp "$resources/AppIcon.icns" "$settings_app/Contents/Resources/"
+cp -R "$root"/macos/Resources/*.lproj "$settings_app/Contents/Resources/"
+cp "$root/macos/Resources/SettingsInfo.plist" "$settings_app/Contents/Info.plist"
 for key in CFBundleShortVersionString CFBundleVersion; do
     plutil -replace "$key" -string "$version" "$plist"
+    plutil -replace "$key" -string "$version" "$settings_app/Contents/Info.plist"
 done
 if [[ -z "$identity" ]]; then
     identity=$(security find-identity -v -p codesigning | awk '/"Apple Development:/ && !found {print $2; found=1}')
@@ -85,6 +97,7 @@ if [[ -z "$identity" || "$identity" == ad-hoc ]]; then identity=-; fi
 sign=(--force --sign "$identity")
 if [[ "$identity" != - ]]; then sign+=(--options runtime --timestamp); fi
 codesign "${sign[@]}" "$bin/JuLingInstall"
+codesign "${sign[@]}" "$settings_app"
 codesign "${sign[@]}" --deep "$app"
 codesign --verify --deep --strict "$app"
 

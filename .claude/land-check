@@ -13,7 +13,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   cargo build --locked --manifest-path native/ffi/Cargo.toml
   JULING_FFI_LIB_DIR="$PWD/native/target/debug" swift test --package-path macos
   swift macos/Scripts/test-signature.swift
-  plutil -lint macos/Resources/Info.plist macos/Resources/LauncherInfo.plist macos/Resources/zh-Hant.lproj/InfoPlist.strings macos/Resources/en.lproj/InfoPlist.strings
+  plutil -lint macos/Resources/Info.plist macos/Resources/LauncherInfo.plist macos/Resources/SettingsInfo.plist macos/Resources/zh-Hant.lproj/InfoPlist.strings macos/Resources/en.lproj/InfoPlist.strings
   bash -n macos/Scripts/build.sh macos/Scripts/install.sh macos/Scripts/uninstall.sh macos/Scripts/package-dmg.sh macos/Scripts/sign-release.sh macos/Scripts/publish.sh macos/Scripts/release.sh macos/Scripts/test-install.sh macos/Scripts/package-installer.sh macos/Scripts/test-installer.sh macos/Installer/web-install.sh
   bash macos/Scripts/build.sh
   bash macos/Scripts/package-dmg.sh

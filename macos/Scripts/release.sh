@@ -56,7 +56,7 @@ check_swift() {
 build_universal() {
     local file arch
     CARGO_INCREMENTAL=0 JULING_SIGN_IDENTITY=- bash macos/Scripts/build.sh --arch universal
-    for file in dist/JuLing.app/Contents/MacOS/* dist/句翎注音.app/Contents/MacOS/*; do
+    for file in dist/JuLing.app/Contents/MacOS/* dist/JuLing.app/Contents/Helpers/*.app/Contents/MacOS/* dist/句翎注音.app/Contents/MacOS/*; do
         for arch in arm64 x86_64; do lipo "$file" -verify_arch "$arch"; done
     done
 }

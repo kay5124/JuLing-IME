@@ -37,11 +37,15 @@ func processPath(_ pid: pid_t) -> String? {
     return String(cString: buffer)
 }
 
-func matchesJuLingExecutable(_ path: String, parentDir: String, extraExecutable: String?) -> Bool {
-    if path == parentDir + "/JuLing.app/Contents/MacOS/JuLing" { return true }
-    if let extraExecutable, path == extraExecutable { return true }
-    let suffix = "/JuLing.app/Contents/MacOS/JuLing"
-    guard path.hasSuffix(suffix) else { return false }
+let inputMethodExecutable = "/JuLing.app/Contents/MacOS/JuLing"
+let settingsExecutable = "/JuLing.app/Contents/Helpers/JuLingSettings.app/Contents/MacOS/JuLingSettings"
+
+func matchesJuLingExecutable(_ path: String, parentDir: String, extraApp: String?) -> Bool {
+    guard let suffix = [inputMethodExecutable, settingsExecutable].first(where: { path.hasSuffix($0) }) else {
+        return false
+    }
+    let parent = String(path.dropLast(suffix.count))
+    if parent == parentDir || parent + "/JuLing.app" == extraApp { return true }
     for prefix in [parentDir + "/.juling-install.", parentDir + "/.juling-launcher-",
                    parentDir + "/.juling-update-"] where path.hasPrefix(prefix) {
         let mid = path.dropFirst(prefix.count).dropLast(suffix.count)
@@ -50,9 +54,8 @@ func matchesJuLingExecutable(_ path: String, parentDir: String, extraExecutable:
     return false
 }
 
-func matchingJuLingPids(parentDir: String, extraExecutable: String?) -> [pid_t] {
+func matchingJuLingPids(parentDir: String, extraApp: String?) -> [pid_t] {
     let selfPid = getpid()
-    let targetExecutable = parentDir + "/JuLing.app/Contents/MacOS/JuLing"
     var found = Set<pid_t>()
 
     let count = proc_listallpids(nil, 0)
@@ -63,31 +66,32 @@ func matchingJuLingPids(parentDir: String, extraExecutable: String?) -> [pid_t] 
     guard total > 0, total < pids.count else { fail("無法確認句翎是否執行中。") }
     for pid in pids.prefix(Int(total)) where pid > 1 && pid != selfPid && pid != keepPid {
         if let path = processPath(pid),
-           matchesJuLingExecutable(path, parentDir: parentDir, extraExecutable: extraExecutable) {
+           matchesJuLingExecutable(path, parentDir: parentDir, extraApp: extraApp) {
             found.insert(pid)
         }
     }
 
     // 若舊版 bundle 已被 RENAME_SWAP 並刪除，proc_pidpath 會回傳 ENOENT；
     // 透過 NSRunningApplication 依 bundleIdentifier + 原始 executableURL 補抓殘留行程。
-    for app in NSRunningApplication.runningApplications(withBundleIdentifier: "com.juling.inputmethod.JuLing") {
+    let identifiers = ["com.juling.inputmethod.JuLing", "com.juling.inputmethod.JuLing.Settings"]
+    for app in identifiers.flatMap({ NSRunningApplication.runningApplications(withBundleIdentifier: $0) }) {
         let pid = app.processIdentifier
         guard pid > 1, pid != selfPid, pid != keepPid else { continue }
         if let execPath = app.executableURL?.standardizedFileURL.path,
-           execPath == targetExecutable || matchesJuLingExecutable(execPath, parentDir: parentDir, extraExecutable: extraExecutable) {
+           matchesJuLingExecutable(execPath, parentDir: parentDir, extraApp: extraApp) {
             found.insert(pid)
         }
     }
     return Array(found).sorted()
 }
 
-func stopInputMethod(extraExecutable: String? = nil) {
+func stopInputMethod(extraApp: String? = nil) {
     guard let parent = realpath(target.deletingLastPathComponent().path, nil) else {
         fail("無法確認安裝資料夾。")
     }
     defer { free(parent) }
     let parentDir = String(cString: parent)
-    for pid in matchingJuLingPids(parentDir: parentDir, extraExecutable: extraExecutable) {
+    for pid in matchingJuLingPids(parentDir: parentDir, extraApp: extraApp) {
         guard kill(pid, SIGTERM) == 0 || errno == ESRCH else { fail("無法關閉句翎，請先切換至其他輸入法。") }
         for _ in 0..<50 {
             if kill(pid, 0) != 0 && errno == ESRCH { break }
@@ -109,10 +113,10 @@ let source = action == "build" ? URL(fileURLWithPath: "JuLing.app") :
     URL(fileURLWithPath: args[0]).deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent()
 guard source.lastPathComponent == "JuLing.app", source != target else { fail("安裝來源無效。") }
-let swappedOldExecutable: String? = {
+let swappedOldApp: String? = {
     guard let resolved = realpath(source.path, nil) else { return nil }
     defer { free(resolved) }
-    return String(cString: resolved) + "/Contents/MacOS/JuLing"
+    return String(cString: resolved)
 }()
 let flags = UInt32(exists ? RENAME_SWAP : RENAME_EXCL)
 guard renamex_np(source.path, target.path, flags) == 0 else {
@@ -120,7 +124,7 @@ guard renamex_np(source.path, target.path, flags) == 0 else {
 }
 // 替換完成後再終止一次（含被 RENAME_SWAP 換至暫存路徑的舊版 vnode），
 // 避免 imklaunchagent 在替換空檔重生舊版執行檔導致版本不一致。
-if action == "install" { stopInputMethod(extraExecutable: swappedOldExecutable) }
+if action == "install" { stopInputMethod(extraApp: swappedOldApp) }
 func terminateExactExecutables(_ paths: Set<String>, forceKillPaths: Set<String> = []) {
     let count = proc_listallpids(nil, 0)
     guard count > 0 else { return }
@@ -209,4 +213,23 @@ if action == "install", ProcessInfo.processInfo.environment["JULING_SKIP_REGISTE
         if foundMode && enabledMode { break }
         Thread.sleep(forTimeInterval: 0.1)
     }
+    if exists { startInputMethod() }
+}
+
+/// v0.8.4 以前的設定視窗與本程式都掛在 JuLing.app 底下，系統會誤判輸入法還活著而不重啟，
+/// 開著的程式就一直打不出字。必須用 -n 主動開新行程，系統才會通知它們重新連線。
+func startInputMethod() {
+    guard let resolved = realpath(target.path, nil) else { return }
+    defer { free(resolved) }
+    let executable = String(cString: resolved) + "/Contents/MacOS/JuLing"
+    var pids = [pid_t](repeating: 0, count: 16384)
+    let total = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+    if pids.prefix(Int(max(total, 0))).contains(where: { $0 > 1 && $0 != keepPid && processPath($0) == executable }) {
+        return
+    }
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    task.arguments = ["-n", "-g", target.path]
+    try? task.run()
+    task.waitUntilExit()
 }

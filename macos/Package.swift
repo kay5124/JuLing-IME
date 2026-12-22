@@ -28,6 +28,7 @@ let package = Package(
         .library(name: "CandidateUI", targets: ["CandidateUI"]),
         .library(name: "JuLingSettings", targets: ["JuLingSettings"]),
         .executable(name: "JuLing", targets: ["JuLingIME"]),
+        .executable(name: "JuLingSettingsApp", targets: ["JuLingSettingsApp"]),
     ],
     targets: [
         .target(
@@ -70,7 +71,6 @@ let package = Package(
                 "JuLingModels",
                 "JuLingCore",
                 "CandidateUI",
-                "JuLingSettings",
             ],
             path: "Sources/JuLingIME",
             linkerSettings: [
@@ -78,6 +78,15 @@ let package = Package(
                 .linkedFramework("Cocoa"),
                 .linkedFramework("InputMethodKit"),
             ]
+        ),
+        .executableTarget(
+            name: "JuLingSettingsApp",
+            dependencies: [
+                "JuLingModels",
+                "JuLingCore",
+                "JuLingSettings",
+            ],
+            path: "Sources/JuLingSettingsApp"
         ),
         .testTarget(
             name: "JuLingCoreTests",
