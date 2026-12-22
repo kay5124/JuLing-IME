@@ -18,7 +18,7 @@ pub fn read_full_width(dir: &Path) -> io::Result<bool> {
             "half" => Ok(false),
             _ => Err(io::Error::new(io::ErrorKind::InvalidData, "標點設定無效")),
         },
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
         Err(error) => Err(error),
     }
 }

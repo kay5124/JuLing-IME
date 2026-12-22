@@ -88,7 +88,7 @@ fn settings_reach_a_running_engine_without_resetting_other_choices() {
     running.refresh_mode();
     fs::remove_dir_all(&dir).unwrap();
     assert!(status.success());
-    assert!(running.simplified() && running.full_width() && !running.auto_select());
+    assert!(running.simplified() && !running.full_width() && !running.auto_select());
 }
 
 #[test]
@@ -97,8 +97,8 @@ fn save_in_temporary_profile() {
     let dir = std::env::var_os("JULING_ISOLATED_SETTINGS").unwrap();
     assert_eq!(std::env::var_os("APPDATA"), Some(dir));
     let defaults = load().unwrap();
-    assert!(!defaults.simplified && !defaults.full_width && defaults.auto_select);
+    assert!(!defaults.simplified && defaults.full_width && defaults.auto_select);
     crate::settings::tests::change_preferences(crate::settings_model(defaults, None));
     let prefs = load().unwrap();
-    assert!(prefs.simplified && prefs.full_width && !prefs.auto_select);
+    assert!(prefs.simplified && !prefs.full_width && !prefs.auto_select);
 }

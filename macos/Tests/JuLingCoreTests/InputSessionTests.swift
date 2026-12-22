@@ -76,8 +76,9 @@ final class InputSessionTests: XCTestCase {
         modifier(56, .shift)
         modifier(56)
         XCTAssertFalse(session.english)
+        XCTAssertTrue(engine.fullWidth)
         modifier(56, .shift)
-        XCTAssertEqual(key(49, .shift).status, "全形")
+        XCTAssertEqual(key(49, .shift).status, "半形")
         modifier(56)
         XCTAssertFalse(session.english)
         modifier(56, .shift)
@@ -96,7 +97,7 @@ final class InputSessionTests: XCTestCase {
         for code: UInt16 in [23,38,44,49,14,38,34,22] { key(code) }
         XCTAssertEqual(engine.preedit?.text, "中國")
         XCTAssertEqual(engine.preedit?.selection, NSRange(location: 2, length: 0))
-        XCTAssertEqual(modifier(57, .capsLock).status, "全形 · 大寫")
+        XCTAssertEqual(modifier(57, .capsLock).status, "半形 · 大寫")
         XCTAssertEqual(engine.preedit?.text, "中國")
         modifier(56, .shift)
         modifier(56)
@@ -238,13 +239,12 @@ final class InputSessionTests: XCTestCase {
         XCTAssertEqual(toZh.status, "中")
         XCTAssertFalse(session.english)
 
-        // CapsLock 狀態變更在 keyCode == 0 時也能偵測
-        XCTAssertEqual(modifier(0, .capsLock).status, "半形 · 大寫")
-        XCTAssertEqual(modifier(0, []).status, "半形")
+        // CapsLock 狀態變更在 keyCode == 0 時也能偵測（預設為全形標點）
+        XCTAssertEqual(modifier(0, .capsLock).status, "全形 · 大寫")
+        XCTAssertEqual(modifier(0, []).status, "全形")
 
-        // Option + 標點與 Control + 標點相同（全形與半形皆保留底線，不誤攔 Option+字母/方向鍵）
-        try backend.saveFullWidth(true)
-        engine.refreshMode()
+        // Option + 標點與 Control + 標點相同（預設全形與切換半形皆保留底線，不誤攔 Option+字母/方向鍵）
+        XCTAssertTrue(engine.fullWidth)
         XCTAssertFalse(key(0, .option).handled)    // Option + A 放行
         XCTAssertFalse(key(123, .option).handled)  // Option + Left 放行
         XCTAssertTrue(key(43, .option).handled)    // Option + , -> ，

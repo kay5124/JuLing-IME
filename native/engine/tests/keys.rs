@@ -615,15 +615,15 @@ fn backspace_cancel_and_punctuation_preserve_text() {
     type_keys(&mut engine, "5j4up ");
     assert!(engine.wants(0xBC, true, false));
     assert_eq!(engine.press(0xBC, true, false), None);
-    assert_preedit(&engine, "注音,", 3, 3);
+    assert_preedit(&engine, "注音，", 3, 3);
     assert!(engine.wants(0xBE, false, true));
     assert_eq!(engine.press(0xBE, false, true), None);
-    assert_preedit(&engine, "注音,.", 4, 4);
-    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("注音,."));
+    assert_preedit(&engine, "注音，。", 4, 4);
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("注音，。"));
     // 單純打標點也保留組字底線，按 Enter 才確認。
     assert_eq!(engine.press(0xBE, false, true), None);
-    assert_preedit(&engine, ".", 1, 1);
-    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("."));
+    assert_preedit(&engine, "。", 1, 1);
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("。"));
     type_keys(&mut engine, "ji3");
     engine.clear();
     assert!(engine.view().is_empty());
@@ -664,8 +664,8 @@ fn simplified_converts_only_committed_text_and_is_persisted() {
     type_keys(&mut reopened, "5j/ eji6");
     assert_eq!(reopened.view(), "中國");
     assert_eq!(reopened.press(0xBC, true, false), None);
-    assert_eq!(reopened.view(), "中國,");
-    assert_eq!(key(&mut reopened, ENTER).as_deref(), Some("中国,"));
+    assert_eq!(reopened.view(), "中國，");
+    assert_eq!(key(&mut reopened, ENTER).as_deref(), Some("中国，"));
     reopened.toggle();
     assert!(!dir.engine().simplified());
 }
@@ -675,8 +675,8 @@ fn punctuation_width_round_trip_without_committing_or_touching_phrases() {
     let dir = DataDir::sample();
     let mut engine = dir.engine();
     let mut other = dir.engine();
-    assert_eq!(engine.width_label(), "半形");
-    for (vk, expected) in [(0xbc, ","), (0xbe, "."), (0x31, "!"), (0xbf, "?")] {
+    assert_eq!(engine.width_label(), "全形");
+    for (vk, expected) in [(0xbc, "，"), (0xbe, "。"), (0x31, "！"), (0xbf, "？")] {
         assert_eq!(engine.press(vk, true, false), None);
         let len = expected.encode_utf16().count();
         assert_preedit(&engine, expected, len, len);
@@ -686,11 +686,11 @@ fn punctuation_width_round_trip_without_committing_or_touching_phrases() {
     assert!(engine.wants(32, true, false));
     assert_eq!(engine.press(32, true, false), None);
     assert_eq!(engine.view(), "中國");
-    assert_eq!(engine.width_label(), "全形");
-    assert!(dir.engine().full_width());
+    assert_eq!(engine.width_label(), "半形");
+    assert!(!dir.engine().full_width());
     other.refresh_mode();
-    assert!(other.full_width());
-    for (vk, expected) in [(0xbc, "中國，"), (0xbe, "。"), (0x31, "！"), (0xbf, "？")] {
+    assert!(!other.full_width());
+    for (vk, expected) in [(0xbc, "中國,"), (0xbe, "."), (0x31, "!"), (0xbf, "?")] {
         assert_eq!(engine.press(vk, true, false), None);
         let len = expected.encode_utf16().count();
         assert_preedit(&engine, expected, len, len);
@@ -702,14 +702,14 @@ fn punctuation_width_round_trip_without_committing_or_touching_phrases() {
         key(&mut engine, ENTER).as_deref(),
         Some("請稍候，我幫您確認。")
     );
-    assert!(!dir.engine().full_width());
+    assert!(dir.engine().full_width());
 }
 
 #[test]
 fn mixed_english_and_punctuation_stay_in_preedit_until_enter() {
     let dir = DataDir::new();
     let mut engine = dir.engine();
-    engine.toggle_width();
+    assert!(engine.full_width());
     // 中文 + 標點 + Shift 大寫混打 + 空白 + 中文 + 標點：全程保留底線直到 Enter
     type_keys(&mut engine, "su3cl3");
     assert_eq!(engine.press(0xbc, true, false), None);

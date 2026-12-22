@@ -28,7 +28,7 @@ enum PreferenceOption: CaseIterable, Identifiable {
     var hint: String {
         switch self {
         case .simplified: return "選字時仍顯示繁體，填進輸入框時才轉成簡體。"
-        case .fullWidth: return "開啟時打出 ，。！？　關閉時打出 , . ! ?"
+        case .fullWidth: return "預設開啟，中文輸入打出全形 ，。！？；關閉改為半形 , . ! ?，也可用 ⇧空白鍵 隨時切換。"
         case .mixedInput: return "組字途中按一下 Shift，就能在同一句裡接著打英文。"
         case .prediction: return "打字時先列出可能的下一個詞，按 Tab 或 ↑ 才會採用。"
         case .horizontal: return "候選字改成由左往右排列；話術清單固定直排。"

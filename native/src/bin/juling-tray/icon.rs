@@ -571,12 +571,12 @@ mod tests {
     fn width_icon_follows_the_saved_punctuation() {
         let folder = Folder::new("width");
         let window = open(record, Path::new(r"C:\juling-tray-missing"), &folder.0);
-        // 缺檔是半形；橘色句先出現，內容不變。
-        assert_eq!(CALLS.take(), [shown(TITLE), shown(HALF_TIP)].concat());
+        // 缺檔是全形；橘色句先出現，內容不變。
+        assert_eq!(CALLS.take(), [shown(TITLE), shown(FULL_TIP)].concat());
         for (full, tip) in [
-            (false, None),
-            (true, Some(FULL_TIP)),
+            (true, None),
             (false, Some(HALF_TIP)),
+            (true, Some(FULL_TIP)),
         ] {
             juling_engine::save_full_width(&folder.0, full).unwrap();
             send(window, WIDTH_CHANGED, 0, 0);
@@ -633,7 +633,7 @@ mod tests {
         let folder = Folder::new("width-retry");
         let missing = Path::new(r"C:\juling-tray-missing");
         for (notify, failed, other, tip) in [
-            (record_width as Notify, WIDTH_ICON, ICON, HALF_TIP),
+            (record_width as Notify, WIDTH_ICON, ICON, FULL_TIP),
             (record_main, ICON, WIDTH_ICON, TITLE),
         ] {
             READY.set(false);

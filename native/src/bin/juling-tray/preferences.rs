@@ -124,7 +124,7 @@ pub mod tests {
             assert_eq!(read(Some(dir)), expected);
         }
         running.refresh_mode();
-        assert!(running.simplified() && running.full_width() && !running.auto_select());
+        assert!(running.simplified() && !running.full_width() && !running.auto_select());
         assert!(!running.mixed_input() && !running.prediction());
         assert!(running.horizontal() && !running.memory_enabled());
         let mut second = engine::Engine::new(dir.to_owned());
@@ -138,7 +138,7 @@ pub mod tests {
             item.save(dir, !value.unwrap()).unwrap();
         }
         running.refresh_mode();
-        assert!(!running.simplified() && !running.full_width() && running.auto_select());
+        assert!(!running.simplified() && running.full_width() && running.auto_select());
         assert!(!running.horizontal() && running.memory_enabled());
         assert!(running.mixed_input() && running.prediction());
     }

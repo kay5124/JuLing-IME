@@ -22,7 +22,7 @@ public struct PreferencesSnapshot: Equatable, Sendable {
 
     public init(
         simplified: Bool = false,
-        fullWidth: Bool = false,
+        fullWidth: Bool = true,
         autoSelect: Bool = true,
         mixedInput: Bool = true,
         prediction: Bool = true,

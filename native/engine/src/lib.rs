@@ -114,7 +114,7 @@ impl Engine {
         };
         let full_width = read_full_width(&dir).unwrap_or_else(|_| {
             notice = Some("無法讀取標點設定".into());
-            false
+            true
         });
         let horizontal = read_horizontal(&dir).unwrap_or_else(|_| {
             notice = Some("無法讀取候選排列設定".into());

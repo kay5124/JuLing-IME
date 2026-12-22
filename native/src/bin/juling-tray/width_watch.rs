@@ -88,15 +88,15 @@ mod tests {
             }
             false
         };
-        let initial = wait_for(false);
-        save_full_width(&dir, true).unwrap();
-        let first = wait_for(true);
+        let initial = wait_for(true);
         save_full_width(&dir, false).unwrap();
-        let replaced = wait_for(false);
+        let first = wait_for(false);
         save_full_width(&dir, true).unwrap();
-        let again = wait_for(true);
+        let replaced = wait_for(true);
+        save_full_width(&dir, false).unwrap();
+        let again = wait_for(false);
         std::fs::remove_file(dir.join("width.txt")).unwrap();
-        let reset = wait_for(false);
+        let reset = wait_for(true);
         unsafe { SetEvent(exit.0).unwrap() };
         watcher.join().unwrap();
         assert!(initial && first && replaced && again && reset);

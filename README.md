@@ -115,7 +115,7 @@ bash macos/Scripts/install.sh
 
 ### 標點全半形
 
-預設為半形。按住 Shift 再按空白鍵，放開時不會切換中英文。從快捷鍵、輸入法選單、工作列選單或「句翎設定 → 一般」變更後，工作列會更新「半／全」。若設定暫時無法讀取，這顆圖示會先隱藏，讀取成功後再顯示。
+預設為全形，可在「句翎設定 → 一般 → 全形標點」自由切換。按住 Shift 再按空白鍵，放開時不會切換中英文。從快捷鍵、輸入法選單、工作列選單或「句翎設定 → 一般」變更後，工作列會更新「半／全」。若設定暫時無法讀取，這顆圖示會先隱藏，讀取成功後再顯示。
 
 | 中文模式下的按鍵 | 半形 | 全形 |
 | --- | --- | --- |
@@ -224,7 +224,7 @@ bash macos/Scripts/install.sh
 | `%APPDATA%\PIME\Wheat\phrase-groups.txt` | 個人分類和星號。開啟話術庫或叫出清單時讀取 |
 | `phrases-recovery-*.txt`、`phrase-groups-recovery-*.txt` | 同一資料夾內的刪除前或修正前備份。相同時間編號為同一組 |
 | `%APPDATA%\PIME\Wheat\mode.txt` | 上次保存的簡繁偏好 |
-| `%APPDATA%\PIME\Wheat\width.txt` | 半形或全形標點，未設定時為半形 |
+| `%APPDATA%\PIME\Wheat\width.txt` | 半形或全形標點，未設定時為全形 |
 | `%APPDATA%\PIME\Wheat\autoselect.txt` | 選單儲存的自動選字開關，啟用輸入法或取得焦點時讀取 |
 | `%APPDATA%\PIME\Wheat\mixed-input.txt` | 中英混打開關，切回輸入框時讀取 |
 | `%APPDATA%\PIME\Wheat\prediction.txt` | 即時預測開關，切回輸入框時讀取 |
