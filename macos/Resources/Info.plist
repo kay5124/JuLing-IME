@@ -2,55 +2,45 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleIdentifier</key>
-    <string>com.juling.inputmethod.JuLing</string>
-    <key>CFBundleName</key>
-    <string>JuLing</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
     <key>CFBundleDisplayName</key>
     <string>句翎注音</string>
     <key>CFBundleExecutable</key>
     <string>JuLing</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleDevelopmentRegion</key>
-    <string>zh-Hant</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.juling.inputmethod.JuLing</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>句翎注音</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
     <key>CFBundleShortVersionString</key>
     <string>0.7.10</string>
     <key>CFBundleVersion</key>
     <string>0.7.10</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
-    <key>LSBackgroundOnly</key>
-    <true/>
-    <key>NSHighResolutionCapable</key>
-    <true/>
-    <key>InputMethodConnectionName</key>
-    <string>JuLing_1_Connection</string>
-    <key>InputMethodServerControllerClass</key>
-    <string>JuLingInputController</string>
-    <key>InputMethodServerDelegateClass</key>
-    <string>JuLingInputController</string>
-    <key>tsInputMethodCharacterRepertoireKey</key>
-    <array>
-        <string>Hant</string>
-        <string>Hans</string>
-    </array>
-    <key>tsInputMethodIconFileKey</key>
-    <string>menu-tra.tiff</string>
     <key>ComponentInputModeDict</key>
     <dict>
         <key>tsInputModeListKey</key>
         <dict>
             <key>com.juling.inputmethod.JuLing.zh</key>
             <dict>
-                <key>TISInputSourceID</key>
-                <string>com.juling.inputmethod.JuLing.zh</string>
+                <key>TISIconIsTemplate</key>
+                <true/>
                 <key>TISIntendedLanguage</key>
                 <string>zh-Hant</string>
+                <key>tsInputModeAlternateMenuIconFileKey</key>
+                <string>menu-tra.tiff</string>
+                <key>tsInputModeCharacterRepertoireKey</key>
+                <array>
+                    <string>Hant</string>
+                    <string>Han</string>
+                </array>
+                <key>tsInputModeDefaultStateKey</key>
+                <true/>
                 <key>tsInputModeIsVisibleKey</key>
                 <true/>
                 <key>tsInputModeMenuIconFileKey</key>
@@ -68,5 +58,31 @@
             <string>com.juling.inputmethod.JuLing.zh</string>
         </array>
     </dict>
+    <key>InputMethodConnectionName</key>
+    <string>JuLing_1_Connection</string>
+    <key>InputMethodServerControllerClass</key>
+    <string>JuLingInputController</string>
+    <key>InputMethodServerDelegateClass</key>
+    <string>JuLingInputController</string>
+    <key>LSHasLocalizedDisplayName</key>
+    <true/>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>TISInputSourceID</key>
+    <string>com.juling.inputmethod.JuLing</string>
+    <key>TISIntendedLanguage</key>
+    <string>zh-Hant</string>
+    <key>tsInputMethodCharacterRepertoireKey</key>
+    <array>
+        <string>Hant</string>
+    </array>
+    <key>tsInputMethodIconFileKey</key>
+    <string>menu-tra.tiff</string>
 </dict>
 </plist>

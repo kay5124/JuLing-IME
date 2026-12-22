@@ -63,16 +63,36 @@ guard renamex_np(source.path, target.path, flags) == 0 else {
     fail("無法替換句翎，\(String(cString: strerror(errno)))")
 }
 if action == "install", ProcessInfo.processInfo.environment["JULING_SKIP_REGISTER"] != "1" {
+    let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    if fm.isExecutableFile(atPath: lsregister) {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: lsregister)
+        task.arguments = ["-f", target.path]
+        try? task.run()
+        task.waitUntilExit()
+    }
     _ = NSApplication.shared
     let status = TISRegisterInputSource(target as CFURL)
     if status != noErr { fail("已複製句翎，但註冊失敗（\(status)）。請登出再登入。") }
-    if let rawList = TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource] {
-        for source in rawList {
-            guard let rawID = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { continue }
-            let id = Unmanaged<CFString>.fromOpaque(rawID).takeUnretainedValue() as String
-            if id == "com.juling.inputmethod.JuLing" || id == "com.juling.inputmethod.JuLing.zh" {
-                _ = TISEnableInputSource(source)
+    let prefix = "com.juling.inputmethod.JuLing"
+    for _ in 0..<20 {
+        var foundMode = false
+        var enabledMode = false
+        if let rawList = TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource] {
+            let matches = rawList.compactMap { src -> (String, TISInputSource)? in
+                guard let rawID = TISGetInputSourceProperty(src, kTISPropertyInputSourceID) else { return nil }
+                let id = Unmanaged<CFString>.fromOpaque(rawID).takeUnretainedValue() as String
+                return (id == prefix || id.hasPrefix(prefix + ".")) ? (id, src) : nil
+            }.sorted { $0.0.count < $1.0.count }
+            for (id, source) in matches {
+                let st = TISEnableInputSource(source)
+                if id != prefix {
+                    foundMode = true
+                    if st == noErr { enabledMode = true }
+                }
             }
         }
+        if foundMode && enabledMode { break }
+        Thread.sleep(forTimeInterval: 0.1)
     }
 }

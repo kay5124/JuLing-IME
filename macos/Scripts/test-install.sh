@@ -5,10 +5,14 @@ app=${1:-"$scripts/../../dist/JuLing.app"}
 work=$(mktemp -d /tmp/juling-install-test.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 export JULING_INSTALL_DIR="$work/Input Methods"
+export JULING_APPLICATIONS_DIR="$work/Applications"
 export JULING_SKIP_REGISTER=1
 target="$JULING_INSTALL_DIR/JuLing.app"
 bash "$scripts/install.sh" --app "$app"
 codesign --verify --deep --strict "$target"
+if [[ -d "$(dirname "$app")/句翎注音.app" ]]; then
+    codesign --verify --deep --strict "$JULING_APPLICATIONS_DIR/句翎注音.app"
+fi
 printf 'import Foundation\nThread.sleep(forTimeInterval: 15)\n' | swiftc - -o "$work/JuLing"
 cp "$work/JuLing" "$target/Contents/MacOS/JuLing"
 "$target/Contents/MacOS/JuLing" & old=$!

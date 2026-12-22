@@ -16,14 +16,21 @@ done
     echo '請指定 .dmg 輸出並先執行 bash macos/Scripts/build.sh' >&2
     exit 1
 }
+launcher_app="$(dirname "$app")/句翎注音.app"
 mkdir -p "$(dirname "$output")"
 work=$(mktemp -d "$(dirname "$output")/.juling-dmg.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 stage="$work/volume"
 mkdir "$stage"
-ditto "$app" "$stage/JuLing.app"
-codesign --verify --deep --strict -R='identifier "com.juling.inputmethod.JuLing"' "$stage/JuLing.app"
-install -m 755 "$scripts/install.sh" "$stage/安裝句翎注音.command"
+if [[ -d "$launcher_app" && ! -L "$launcher_app" ]]; then
+    ditto "$launcher_app" "$stage/句翎注音.app"
+    codesign --verify --deep --strict "$stage/句翎注音.app"
+    ln -s /Applications "$stage/Applications"
+else
+    ditto "$app" "$stage/JuLing.app"
+    codesign --verify --deep --strict -R='identifier "com.juling.inputmethod.JuLing"' "$stage/JuLing.app"
+    install -m 755 "$scripts/install.sh" "$stage/安裝句翎注音.command"
+fi
 cp "$root/macos/Resources/安裝說明.txt" "$stage/"
 image="$work/JuLing.dmg"
 hdiutil create -srcfolder "$stage" -volname '句翎注音' -fs HFS+ -format UDZO "$image"

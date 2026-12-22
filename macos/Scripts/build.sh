@@ -53,6 +53,7 @@ export JULING_FFI_LIB_DIR="$work"
 lipo -create "${libraries[@]}" -output "$work/libjuling_ffi.a"
 binaries=()
 helpers=()
+launchers=()
 for cpu in "${architectures[@]}"; do
     args=(--package-path "$root/macos" --configuration "$configuration" --arch "$cpu")
     swift build "${args[@]}" --product JuLing
@@ -60,6 +61,8 @@ for cpu in "${architectures[@]}"; do
     binaries+=("$path/JuLing")
     swiftc -target "$cpu-apple-macosx13.0" "$scripts/replace.swift" -o "$work/helper-$cpu"
     helpers+=("$work/helper-$cpu")
+    swiftc -target "$cpu-apple-macosx13.0" "$scripts/launcher.swift" -o "$work/launcher-$cpu"
+    launchers+=("$work/launcher-$cpu")
 done
 lipo -create "${binaries[@]}" -output "$bin/JuLing"
 lipo -create "${helpers[@]}" -output "$bin/JuLingInstall"
@@ -81,5 +84,23 @@ if [[ "$identity" != - ]]; then sign+=(--options runtime --timestamp); fi
 codesign "${sign[@]}" "$bin/JuLingInstall"
 codesign "${sign[@]}" --deep "$app"
 codesign --verify --deep --strict "$app"
+
+# 建立可直接點開安裝與開啟設定的「句翎注音.app」（內嵌已簽章之 JuLing.app）
+launcher_app="$work/句翎注音.app"
+mkdir -p "$launcher_app/Contents/MacOS" "$launcher_app/Contents/Resources"
+lipo -create "${launchers[@]}" -output "$launcher_app/Contents/MacOS/JuLingLauncher"
+cp "$resources/AppIcon.icns" "$launcher_app/Contents/Resources/AppIcon.icns"
+ditto "$app" "$launcher_app/Contents/Resources/JuLing.app"
+cp "$root/macos/Resources/LauncherInfo.plist" "$launcher_app/Contents/Info.plist"
+for key in CFBundleShortVersionString CFBundleVersion; do
+    plutil -replace "$key" -string "$version" "$launcher_app/Contents/Info.plist"
+done
+codesign "${sign[@]}" "$launcher_app/Contents/MacOS/JuLingLauncher"
+codesign "${sign[@]}" "$launcher_app"
+codesign --verify --deep --strict "$launcher_app"
+
 (cd "$work" && swift "$scripts/replace.swift" build "$output")
-echo "已建置句翎注音 ${version}（${arch}）於 $output"
+launcher_output="$(dirname "$output")/句翎注音.app"
+rm -rf "$launcher_output"
+ditto "$launcher_app" "$launcher_output"
+echo "已建置句翎注音 ${version}（${arch}）於 $output 與 $launcher_output"
