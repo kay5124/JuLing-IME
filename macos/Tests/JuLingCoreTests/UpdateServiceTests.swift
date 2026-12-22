@@ -113,14 +113,28 @@ final class UpdateServiceTests: XCTestCase {
 
     func testDoesNotDownloadOldReleaseOrTrustWrongKey() async throws {
         metadata["tag_name"] = "v1.9.9"
+        metadata["assets"] = []
         let outcome = await service.check()
         XCTAssertEqual(outcome, .upToDate(currentVersion: "1.9.9"))
         XCTAssertEqual(requests.count, 1)
+        try sign()
         metadata["tag_name"] = tag
         signature = try P256.Signing.PrivateKey().signature(for: image).rawRepresentation
         try await reject()
         metadata["tag_name"] = "v2.0.0/.."
         try await reject()
+    }
+
+    func testSavingNewUpdateCleansUpPreviousDMGs() async throws {
+        let updater = service
+        guard case let .updateAvailable(_, firstURL) = await updater.check() else { return XCTFail() }
+        guard case let .updateAvailable(_, secondURL) = await updater.check() else { return XCTFail() }
+        XCTAssertNotEqual(firstURL, secondURL)
+        let fm = FileManager.default
+        XCTAssertFalse(fm.fileExists(atPath: firstURL.path))
+        XCTAssertTrue(fm.fileExists(atPath: secondURL.path))
+        let remaining = try fm.contentsOfDirectory(atPath: secondURL.deletingLastPathComponent().path)
+        XCTAssertEqual(remaining, [secondURL.lastPathComponent])
     }
 
     func testBadMetadata() async throws {

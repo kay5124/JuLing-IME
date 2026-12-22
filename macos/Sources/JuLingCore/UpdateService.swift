@@ -114,6 +114,7 @@ final class UpdateService {
               Self.version(String(tag.dropFirst())) != nil, Self.version(current) != nil else {
             throw JuLingBackendError("更新版本無效")
         }
+        guard Self.newer(tag, current) else { return .upToDate(currentVersion: current) }
         let dmg = try release.uploaded(Self.asset)
         let sig = try release.uploaded(Self.asset + ".sig")
         guard (512...Self.maximum).contains(dmg.size), sig.size == 64,
@@ -121,7 +122,6 @@ final class UpdateService {
               digest.dropFirst(7).allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
             throw JuLingBackendError("更新檔大小或雜湊值無效")
         }
-        guard Self.newer(tag, current) else { return .upToDate(currentVersion: current) }
         let base = "https://github.com/kay5124/JuLing-IME/releases/download/\(tag)/\(Self.asset)"
         let signature = try await fetch(base + ".sig", limit: 64)
         guard signature.count == 64 else { throw JuLingBackendError("簽章大小無效") }

@@ -189,4 +189,37 @@ final class InputSessionTests: XCTestCase {
         XCTAssertTrue(report.dataDirectoryWritable)
         XCTAssertTrue(report.fileStatuses.contains { $0.name == "phrases.txt" && $0.exists })
     }
+
+    func testPhraseZhuyinModeMouseSelectionAndPunctuationPreedit() throws {
+        _ = try backend.savePhrase(index: nil, code: "aa", title: "甲問候", text: "回覆一", category: "", starred: false)
+        _ = try backend.savePhrase(index: nil, code: "bb", title: "乙稍候", text: "回覆二", category: "", starred: false)
+        _ = try backend.savePhrase(index: nil, code: "cc", title: "丙感謝", text: "回覆三", category: "", starred: false)
+        // 開啟話術挑選器後按 Tab 切換至注音查詢模式，滑鼠點擊第 1 與第 3 筆皆須正確送出
+        XCTAssertTrue(key(41, .control).handled)
+        XCTAssertTrue(key(48).handled) // Tab -> zhuyin mode
+        XCTAssertEqual(session.selectCandidate(2).commit, "回覆三")
+        XCTAssertTrue(key(41, .control).handled)
+        XCTAssertTrue(key(48).handled)
+        XCTAssertEqual(session.selectCandidate(0).commit, "回覆一")
+
+        // 單純打標點符號也保留組字底線，按 Enter 才送出
+        try backend.saveFullWidth(true)
+        engine.refreshMode()
+        let standalone = key(43, .shift) // Shift + , -> ，
+        XCTAssertTrue(standalone.handled)
+        XCTAssertNil(standalone.commit)
+        XCTAssertEqual(engine.preedit?.text, "，")
+        XCTAssertEqual(key(36).commit, "，")
+        XCTAssertNil(engine.preedit)
+
+        // 中文 + 混打英文 + 空白 + 標點全程保留底線直到 Enter
+        for code: UInt16 in [23, 38, 44, 49] { key(code) } // 中
+        let comma = key(43, .shift)
+        XCTAssertNil(comma.commit)
+        XCTAssertNil(key(0, .shift).commit) // A
+        XCTAssertNil(key(49).commit) // 空白不中斷組字
+        XCTAssertEqual(engine.preedit?.text, "中，A ")
+        XCTAssertEqual(key(36).commit, "中，A ")
+        XCTAssertNil(engine.preedit)
+    }
 }

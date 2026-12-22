@@ -90,6 +90,16 @@ public final class InputSessionCoordinator {
         let model = PopupViewParser.parse(engine.popupText(), horizontal: engine.horizontal)
         guard model.rows.indices.contains(index) else { return InputResult() }
         tracker.keyDown()
+        if model.isPhrases {
+            let current = model.rows.firstIndex(where: \.selected) ?? 0
+            let delta = index - current
+            let moveKey: UInt16 = delta >= 0 ? 40 : 38
+            for _ in 0..<abs(delta) {
+                engine.press(moveKey)
+            }
+            guard engine.wants(13) else { return InputResult() }
+            return InputResult(handled: true, commit: engine.press(13))
+        }
         if model.passive { engine.press(9) }
         if model.grid, let group = model.selectedGroup {
             let steps = index / CandidateViewModel.groupLength - group

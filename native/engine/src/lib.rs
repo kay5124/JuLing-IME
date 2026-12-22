@@ -207,7 +207,10 @@ impl Engine {
                 }
             }
             Action::Commit => return Some(self.commit(None)),
-            Action::Punctuation(text) => return Some(self.commit(Some(text))),
+            Action::Punctuation(text) => {
+                self.composition.finish_before_ascii();
+                self.composition.insert_literal(text);
+            }
             Action::OpenCandidates => self.candidates = Some(self.composition.candidates()),
             Action::OpenPredictions => self.prediction_cursor = Some(0),
             Action::SwitchEnglish => {
@@ -671,6 +674,9 @@ impl Engine {
             BACKSPACE if active => return Some(Action::Backspace),
             ENTER if active => return Some(Action::Commit),
             DOWN | SPACE if self.composition.can_choose() => return Some(Action::OpenCandidates),
+            SPACE if active && self.composition.pending.is_empty() => {
+                return Some(Action::InsertAscii(b' '));
+            }
             LEFT | RIGHT if active && self.composition.pending.is_empty() => {
                 return Some(Action::MoveComposition(vk == RIGHT));
             }

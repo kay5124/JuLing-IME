@@ -137,7 +137,23 @@ final class JuLingInputController: IMKInputController {
         epoch &+= 1
         if let preedit = engine.preedit {
             marked = true
-            client.setMarkedText(preedit.text, selectionRange: preedit.selection, replacementRange: replacement)
+            let attributed = NSMutableAttributedString(string: preedit.text)
+            let fullRange = NSRange(location: 0, length: preedit.text.utf16.count)
+            if fullRange.length > 0 {
+                if let attrs = mark(forStyle: Int(kTSMHiliteConvertedText), at: fullRange) as? [NSAttributedString.Key: Any] {
+                    attributed.addAttributes(attrs, range: fullRange)
+                } else {
+                    attributed.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: fullRange)
+                }
+                if preedit.selection.length > 0, NSMaxRange(preedit.selection) <= fullRange.length {
+                    if let selectedAttrs = mark(forStyle: Int(kTSMHiliteSelectedConvertedText), at: preedit.selection) as? [NSAttributedString.Key: Any] {
+                        attributed.addAttributes(selectedAttrs, range: preedit.selection)
+                    } else {
+                        attributed.addAttribute(.underlineStyle, value: NSUnderlineStyle.thick.rawValue, range: preedit.selection)
+                    }
+                }
+            }
+            client.setMarkedText(attributed, selectionRange: preedit.selection, replacementRange: replacement)
         } else {
             replaceMarkedText(nil, client)
         }

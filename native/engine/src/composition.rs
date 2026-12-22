@@ -56,6 +56,10 @@ impl Composition {
         self.insert_word(&[LITERAL], &ASCII[offset..offset + 1]);
     }
 
+    pub fn insert_literal(&mut self, text: &'static str) {
+        self.insert_word(&[LITERAL], text);
+    }
+
     pub fn finish_before_ascii(&mut self) {
         if self.pending.is_empty() || self.finish_syllable(0) {
             return;

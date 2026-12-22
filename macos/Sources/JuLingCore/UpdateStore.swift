@@ -55,7 +55,28 @@ struct UpdateStore {
             }
             guard fsync(fd) == 0 else { throw JuLingBackendError("無法儲存更新檔") }
             complete = true
+            cleanupOldFiles(in: dir, keeping: name)
             return directory.appendingPathComponent(name)
+        }
+    }
+
+    private func cleanupOldFiles(in dir: Int32, keeping currentName: String) {
+        let dupFd = dup(dir)
+        guard dupFd >= 0 else { return }
+        guard let stream = fdopendir(dupFd) else {
+            close(dupFd)
+            return
+        }
+        defer { closedir(stream) }
+        while let entry = readdir(stream) {
+            let fileName = withUnsafePointer(to: entry.pointee.d_name) { ptr in
+                ptr.withMemoryRebound(to: CChar.self, capacity: Int(NAME_MAX) + 1) {
+                    String(cString: $0)
+                }
+            }
+            if fileName != currentName, fileName.hasPrefix("JuLing-"), fileName.hasSuffix(".dmg") {
+                unlinkat(dir, fileName, 0)
+            }
         }
     }
 
