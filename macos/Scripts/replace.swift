@@ -1,3 +1,4 @@
+import AppKit
 import Carbon
 import Foundation
 
@@ -62,6 +63,16 @@ guard renamex_np(source.path, target.path, flags) == 0 else {
     fail("無法替換句翎，\(String(cString: strerror(errno)))")
 }
 if action == "install", ProcessInfo.processInfo.environment["JULING_SKIP_REGISTER"] != "1" {
+    _ = NSApplication.shared
     let status = TISRegisterInputSource(target as CFURL)
     if status != noErr { fail("已複製句翎，但註冊失敗（\(status)）。請登出再登入。") }
+    if let rawList = TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource] {
+        for source in rawList {
+            guard let rawID = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { continue }
+            let id = Unmanaged<CFString>.fromOpaque(rawID).takeUnretainedValue() as String
+            if id == "com.juling.inputmethod.JuLing" || id == "com.juling.inputmethod.JuLing.zh" {
+                _ = TISEnableInputSource(source)
+            }
+        }
+    }
 }

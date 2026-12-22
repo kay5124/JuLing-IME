@@ -25,4 +25,8 @@ kill "$other"
 codesign --verify --deep --strict "$target"
 bash "$scripts/uninstall.sh"
 test ! -e "$target"
+grep -q 'NSApplication\.shared' "$scripts/replace.swift" || {
+    echo 'replace.swift 呼叫 TISRegisterInputSource 前缺少 NSApplication.shared 初始化。' >&2
+    exit 1
+}
 echo '已驗證安裝、精確停止舊行程、保留同名程式、原地更新及卸載。'
