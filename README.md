@@ -12,8 +12,13 @@
 
 支援 macOS 13 以上的 Apple Silicon 與 Intel Mac。
 
-1. 到 [Releases](https://github.com/kay5124/JuLing-IME/releases) 找有 **JuLing-IME-macOS.dmg** 的版本。下載後可執行 `shasum -a 256 ~/Downloads/JuLing-IME-macOS.dmg` 與發版頁核對。
-2. 打開 DMG 後直接雙擊「句翎注音.app」，會自動複製到 **Applications**、安裝至 `~/Library/Input Methods/JuLing.app`、註冊並啟用輸入法（首次安裝會嘗試直接切換），接著開啟「句翎注音設定」。若系統首次阻擋未公證的版本，請右鍵選擇「打開」或在「系統設定 → 隱私權與安全性」允許，或依下方步驟從原始碼建置。
+1. **指令安裝（v0.8.3 起，不會出現 Apple 警告）**：打開「終端機」，貼上下面這行再按 Return。指令會核對下載檔案的 SHA-256，不需要管理員密碼。
+
+   ```bash
+   curl -fsSL https://github.com/kay5124/JuLing-IME/releases/latest/download/install.sh | bash
+   ```
+
+2. **安裝程式（v0.8.3 起）**：從 [Releases](https://github.com/kay5124/JuLing-IME/releases) 下載 **JuLing-IME-macOS-Installer.zip**，解壓後雙擊「安裝句翎注音」，按「安裝」即可。句翎沒有 Apple 公證，第一次會顯示「Apple 無法驗證」：按「完成」，到「系統設定 → 隱私權與安全性」最下方按「強制打開」並輸入密碼。兩種方式都只安裝在你的帳號，完成後會啟用輸入法並開啟設定。**JuLing-IME-macOS.dmg** 供內建更新使用，也可打開後雙擊「句翎注音」手動安裝。
 3. 日後更新不需手動下載或拖曳 DMG：在「句翎設定 → 關於與更新」按「立即檢查更新」，通過 ECDSA P-256 簽章驗證後按「立即安裝更新」即可自動原地替換並重新開啟新版。
 4. 若首次安裝右上角輸入法清單尚未出現，開啟「系統設定 → 鍵盤 → 文字輸入 → 編輯」，按「＋」在「繁體中文」加入「句翎注音」（英文介面為「JuLing Zhuyin」）。安裝完即可退出磁碟映像。
 

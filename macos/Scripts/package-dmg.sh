@@ -45,3 +45,6 @@ if [[ -n "${JULING_NOTARY_PROFILE:-}" ]]; then
 fi
 mv -f "$image" "$output"
 (cd "$(dirname "$output")" && shasum -a 256 "$(basename "$output")") | tee "$output.sha256"
+version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+sed -e "s/@TAG@/v$version/" -e "s/@SHA256@/$(cut -d ' ' -f 1 "$output.sha256")/" \
+    "$root/macos/Installer/web-install.sh" > "$(dirname "$output")/install.sh"

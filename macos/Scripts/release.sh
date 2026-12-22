@@ -7,6 +7,7 @@ repo=kay5124/JuLing-IME
 key=${JULING_RELEASE_KEY:-$HOME/.config/juling-ime/release-signing-key.pem}
 dmg=JuLing-IME-macOS.dmg
 exe=JuLing-IME-Setup.exe
+mac_files=("$dmg" "$dmg.sha256" JuLing-IME-macOS-Installer.zip install.sh)
 fail() { echo "$1" >&2; exit 1; }
 sha() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/juling-release.XXXXXXXX")
@@ -65,6 +66,8 @@ package_dmg() {
     (cd dist && shasum -a 256 -c "$dmg.sha256")
     hdiutil verify "dist/$dmg"
 }
+package_installer() { JULING_SIGN_IDENTITY=- bash macos/Scripts/package-installer.sh; }
+test_installer() { bash macos/Scripts/test-installer.sh; }
 
 check_source() {
     [[ -z "$(git status --porcelain --untracked-files=normal)" ]] || fail '工作樹有未提交的改動。'
@@ -86,7 +89,8 @@ check_key_continuity() {
 check_all() {
     export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
     run_parallel check_rust check_swift build_universal
-    run_parallel test_install package_dmg
+    run_parallel test_install package_dmg package_installer
+    run_parallel test_installer
 }
 draft() { gh release view "$tag" --repo "$repo" --json assets,isDraft,targetCommitish; }
 assert_asset() {
@@ -101,7 +105,7 @@ prepare() {
     check_key_continuity
     check_all
     check_source
-    gh release create "$tag" "dist/$dmg" "dist/$dmg.sha256" --draft --repo "$repo" \
+    gh release create "$tag" "${mac_files[@]/#/dist/}" --draft --repo "$repo" \
         --target "$commit" --title "JuLing IME $tag" --notes-file "$notes"
     echo "草稿已建立。請在 Windows 執行 installer/build-release.ps1 -Commit $commit"
 }
@@ -114,10 +118,10 @@ publish() {
     state=$(draft)
     jq -e --arg sha "$commit" '.isDraft and .targetCommitish == $sha' <<< "$state" > /dev/null ||
         fail '找不到此提交的發版草稿。'
-    cp "dist/$dmg" "dist/$dmg.sha256" "$work/"
+    cp "${mac_files[@]/#/dist/}" "$work/"
     gh release download "$tag" --repo "$repo" --pattern "$exe" --dir "$work"
     [[ "$(sha "$work/$exe")" == "$approved" ]] || fail 'Windows 安裝檔雜湊不符。'
-    for file in "$dmg" "$dmg.sha256" "$exe"; do assert_asset "$state" "$work/$file"; done
+    for file in "${mac_files[@]}" "$exe"; do assert_asset "$state" "$work/$file"; done
     for file in "$dmg" "$exe"; do
         bash macos/Scripts/sign-release.sh --key "$key" --file "$work/$file"
         bash macos/Scripts/sign-release.sh --verify-only --file "$work/$file"
@@ -125,8 +129,9 @@ publish() {
     { cat "$notes"; printf '\n\nWindows SHA-256: %s\nmacOS SHA-256: %s\n' "$approved" "$(sha "$work/$dmg")"; } > "$work/notes.md"
     gh release upload "$tag" "$work/$dmg.sig" "$work/$exe.sig" --repo "$repo" --clobber
     state=$(draft)
-    jq -e '.isDraft and (.assets | length == 5)' <<< "$state" > /dev/null || fail '發版草稿內容異常。'
-    for file in "$dmg" "$dmg.sha256" "$dmg.sig" "$exe" "$exe.sig"; do assert_asset "$state" "$work/$file"; done
+    jq -e --argjson count "$((${#mac_files[@]} + 3))" '.isDraft and (.assets | length == $count)' <<< "$state" > /dev/null ||
+        fail '發版草稿內容異常。'
+    for file in "${mac_files[@]}" "$dmg.sig" "$exe" "$exe.sig"; do assert_asset "$state" "$work/$file"; done
     check_source
     gh release edit "$tag" --repo "$repo" --notes-file "$work/notes.md" --draft=false --latest
     mkdir "$work/public"
