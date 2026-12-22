@@ -48,6 +48,8 @@ for swift_file in (macos / "Scripts").glob("*.swift"):
     text = swift_file.read_text(encoding="utf-8")
     if any(tok in text for tok in ("TISRegisterInputSource", "TISEnableInputSource", "TISCreateInputSourceList")):
         assert "NSApplication.shared" in text, f"{swift_file.name} 呼叫 Carbon TIS API 前必須初始化 NSApplication.shared"
+replace_src = (macos / "Scripts/replace.swift").read_text(encoding="utf-8")
+assert "com.apple.IntlDataCache" in replace_src, "replace.swift 安裝時必須刷新使用者 IntlDataCache 避免系統設定不顯示新輸入法"
 print("macOS IMK 靜態結構檢查通過")
 PY
 echo '已驗證安裝、精確停止舊行程、保留同名程式、原地更新及卸載。'

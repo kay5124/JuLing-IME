@@ -62,7 +62,45 @@ let flags = UInt32(exists ? RENAME_SWAP : RENAME_EXCL)
 guard renamex_np(source.path, target.path, flags) == 0 else {
     fail("無法替換句翎，\(String(cString: strerror(errno)))")
 }
+func terminateExactExecutables(_ paths: Set<String>) {
+    let count = proc_listallpids(nil, 0)
+    guard count > 0 else { return }
+    var pids = [pid_t](repeating: 0, count: Int(count) + 128)
+    let bytes = Int32(pids.count * MemoryLayout<pid_t>.stride)
+    let total = proc_listallpids(&pids, bytes)
+    guard total > 0, total < pids.count else { return }
+    for pid in pids.prefix(Int(total)) where pid > 1 {
+        if let path = processPath(pid), paths.contains(path) {
+            _ = kill(pid, SIGTERM)
+        }
+    }
+}
+
+func refreshSystemInputMethodCaches() {
+    var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+    let len = confstr(_CS_DARWIN_USER_CACHE_DIR, &buf, buf.count)
+    if len > 0 {
+        let cacheRoot = URL(fileURLWithPath: String(cString: buf), isDirectory: true)
+        let dirs = [
+            cacheRoot,
+            cacheRoot.appendingPathComponent("com.apple.Keyboard-Settings.extension", isDirectory: true),
+            cacheRoot.appendingPathComponent("com.apple.TextInputMenuAgent", isDirectory: true),
+        ]
+        for dir in dirs {
+            guard let items = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
+            for name in items where name.hasPrefix("com.apple.IntlDataCache") {
+                try? fm.removeItem(at: dir.appendingPathComponent(name))
+            }
+        }
+    }
+    terminateExactExecutables([
+        "/System/Library/ExtensionKit/Extensions/KeyboardSettings.appex/Contents/MacOS/KeyboardSettings",
+        "/System/Library/CoreServices/TextInputMenuAgent.app/Contents/MacOS/TextInputMenuAgent",
+    ])
+}
+
 if action == "install", ProcessInfo.processInfo.environment["JULING_SKIP_REGISTER"] != "1" {
+    refreshSystemInputMethodCaches()
     let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
     if fm.isExecutableFile(atPath: lsregister) {
         let task = Process()
