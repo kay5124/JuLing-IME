@@ -6,11 +6,21 @@ import JuLingModels
 final class InputSessionTests: XCTestCase {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     var secure = false
-    lazy var backend = JuLingSettingsBackend(dataDirectory: directory)
-    lazy var engine = JuLingEngineClient(dataDirectory: directory)
-    lazy var session = InputSessionCoordinator(engine: engine, secureInputChecker: { [unowned self] in self.secure })
+    var backend: JuLingSettingsBackend!
+    var engine: JuLingEngineClient!
+    var session: InputSessionCoordinator!
+
+    override func setUp() {
+        super.setUp()
+        backend = JuLingSettingsBackend(dataDirectory: directory)
+        engine = JuLingEngineClient(dataDirectory: directory)
+        session = InputSessionCoordinator(engine: engine, secureInputChecker: { [unowned self] in self.secure })
+    }
 
     override func tearDownWithError() throws {
+        session = nil
+        engine = nil
+        backend = nil
         if FileManager.default.fileExists(atPath: directory.path) {
             try FileManager.default.removeItem(at: directory)
         }
