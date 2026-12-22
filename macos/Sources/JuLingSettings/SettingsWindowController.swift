@@ -1,0 +1,68 @@
+import AppKit
+import JuLingModels
+import SwiftUI
+
+@MainActor
+final class SettingsWindowController: NSWindowController, NSWindowDelegate {
+    static let initialSize = NSSize(width: 900, height: 640)
+    static let minimumSize = NSSize(width: 740, height: 540)
+
+    let model: SettingsModel
+
+    init(
+        backend: any SettingsBackendProtocol, initialTab: JuLingSettingsTab,
+        dialogs: (any FileDialogs)? = nil
+    ) {
+        let panels = PanelFileDialogs()
+        model = SettingsModel(backend: backend, dialogs: dialogs ?? panels, initialTab: initialTab)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: Self.initialSize),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: true
+        )
+        super.init(window: window)
+        panels.window = window
+
+        let hosting = NSHostingController(rootView: SettingsRootView(model: model))
+        // 預設會依內容改寫視窗大小與最小尺寸，這裡由視窗自己決定。
+        hosting.sizingOptions = []
+        window.contentViewController = hosting
+        window.title = "句翎注音設定"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = Theme.paneColor
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.setFrame(NSRect(origin: .zero, size: Self.initialSize), display: false)
+        window.minSize = Self.minimumSize
+        window.center()
+        window.delegate = self
+        model.library.onCloseConfirmed = { [weak window] in window?.close() }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("不支援從 nib 建立") }
+
+    func present(_ tab: JuLingSettingsTab?) {
+        if let tab { model.tab = tab }
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+        NSApp.activate(ignoringOtherApps: true)
+        showWindow(nil)
+        window?.makeKeyAndOrderFront(nil)
+        window?.orderFrontRegardless()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        model.preferences.reload()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool { confirmClose() }
+
+    /// 話術寫到一半時先帶到話術庫問要不要儲存。
+    func confirmClose() -> Bool {
+        if model.library.canCloseNow() { return true }
+        model.tab = .library
+        return false
+    }
+}
