@@ -71,6 +71,89 @@ fn type_keys(engine: &mut Engine, text: &str) {
     }
 }
 
+fn assert_kept(engine: &mut Engine, vk: u16, shift: bool, ctrl: bool) {
+    let before = engine.preedit();
+    assert!(before.is_some());
+    assert!(engine.wants(vk, shift, ctrl), "VK {vk:#X} 漏給應用程式");
+    assert_eq!(engine.press(vk, shift, ctrl), None);
+    assert_eq!(engine.preedit(), before, "VK {vk:#X}");
+}
+
+#[test]
+fn no_text_key_escapes_while_a_sentence_is_unconfirmed() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    let text_keys = [0x08, 0x09, 0x0D, 0x1B, 0x2D, 0x2E, 0xE2]
+        .into_iter()
+        .chain(0x20..=0x28)
+        .chain(0x30..=0x39)
+        .chain(0x41..=0x5A)
+        .chain(0x60..=0x87)
+        .chain(0xBA..=0xC0)
+        .chain(0xDB..=0xDF);
+    for vk in text_keys {
+        for opened in [None, Some(DOWN), Some(TAB), Some(b'5'.into())] {
+            for (shift, ctrl) in [(false, false), (true, false), (false, true), (true, true)] {
+                engine.clear();
+                type_keys(&mut engine, "su3cl3");
+                if let Some(open) = opened {
+                    key(&mut engine, open);
+                }
+                assert!(
+                    engine.wants(vk, shift, ctrl),
+                    "VK {vk:#X} shift={shift} ctrl={ctrl} opened={opened:?}"
+                );
+            }
+        }
+    }
+    for vk in [16, 17, 18, 20, 0x5B, 0x90, 0xAF] {
+        assert!(!engine.wants(vk, false, true), "VK {vk:#X}");
+    }
+    engine.clear();
+    for vk in [0x2E, 0x66, 0x6B, 0x74] {
+        assert!(!engine.wants(vk, false, false), "VK {vk:#X}");
+    }
+}
+
+#[test]
+fn typing_over_open_choices_keeps_the_sentence_and_the_new_keys() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "su3cl3");
+    key(&mut engine, DOWN);
+    type_keys(&mut engine, "ji3");
+    assert_preedit(&engine, "你好我", 3, 3);
+    engine.clear();
+    type_keys(&mut engine, "su3");
+    key(&mut engine, DOWN);
+    key(&mut engine, DOWN);
+    let popup = engine.inline_popup();
+    let highlighted = popup
+        .lines()
+        .find_map(|line| line.strip_prefix("▶ 2. "))
+        .unwrap();
+    assert_ne!(highlighted, "你");
+    type_keys(&mut engine, "cl3");
+    let text = engine.preedit().unwrap().text;
+    assert!(text.starts_with(highlighted), "{text}");
+    assert_eq!(text.chars().count(), 2);
+    key(&mut engine, DOWN);
+    assert_eq!(engine.press(0xBC, true, false), None);
+    assert_eq!(engine.preedit().unwrap().text, format!("{text}，"));
+}
+
+#[test]
+fn keypad_types_numbers_into_the_sentence() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "su3");
+    for vk in [0x61, 0x6E, 0x65, 0x6B, 0x60] {
+        assert_eq!(key(&mut engine, vk), None);
+    }
+    type_keys(&mut engine, "cl3");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("你1.5+0好"));
+}
+
 #[test]
 fn tone_digits_never_escape_an_unconfirmed_sentence() {
     let dir = DataDir::new();
@@ -109,8 +192,7 @@ fn tone_digits_keep_their_other_roles() {
         assert!(!engine.wants((*tone).into(), false, false));
     }
     type_keys(&mut engine, "su3cl3");
-    assert!(!engine.wants(0x66, false, false));
-    assert!(!engine.wants(b'6'.into(), false, true));
+    assert_kept(&mut engine, b'6'.into(), false, true);
     key(&mut engine, TAB);
     choose_sixth(&mut engine);
     engine.clear();
@@ -1195,7 +1277,7 @@ fn completed_prediction_keys_follow_the_current_input_and_setting() {
         .collect();
     for vk in [UP, TAB] {
         assert!(mask[usize::from(vk)]);
-        assert!(!mask[usize::from(vk) + 256]);
+        assert_kept(&mut engine, vk, true, false);
     }
     key(&mut engine, TAB);
     engine.toggle_prediction();
@@ -1203,7 +1285,7 @@ fn completed_prediction_keys_follow_the_current_input_and_setting() {
     key(&mut engine, UP);
     assert_preedit(&engine, "你好", 2, 2);
     assert!(engine.inline_popup().is_empty());
-    assert!(!engine.wants(TAB, false, false));
+    assert_kept(&mut engine, TAB, false, false);
     engine.toggle_prediction();
     assert!(suggestions(&engine).iter().any(|item| item == "你好嗎"));
     key(&mut engine, BACKSPACE);
@@ -1248,9 +1330,9 @@ fn mixed_input_and_prediction_switches_reload_across_instances() {
     assert!(!engine.mixed_input() && !engine.prediction());
     assert!(!dir.engine().mixed_input() && !dir.engine().prediction());
     type_keys(&mut engine, "5j/ e");
-    assert!(!engine.wants(TAB, false, false));
+    assert_kept(&mut engine, TAB, false, false);
     assert!(!engine.wants(16, false, false));
-    assert!(!engine.wants(b'A'.into(), true, false));
+    assert_kept(&mut engine, b'A'.into(), true, false);
     assert!(engine.inline_popup().is_empty());
     settings.toggle_mixed_input();
     settings.toggle_prediction();
@@ -1283,7 +1365,7 @@ fn semicolons_are_bopomofo_and_open_phrase_search() {
     let mut engine = dir.engine();
     type_keys(&mut engine, ";");
     assert_eq!(engine.view(), "ㄤ");
-    assert!(!engine.wants(SEMICOLON, false, true));
+    assert_kept(&mut engine, SEMICOLON, false, true);
     type_keys(&mut engine, ";wait");
     assert!(engine.view().contains("稍候"));
     assert_eq!(

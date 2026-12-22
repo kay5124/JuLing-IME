@@ -334,6 +334,13 @@ impl Key {
         matches!(self.vk, 16 | 160 | 161)
     }
 
+    fn leaves_text_alone(self) -> bool {
+        matches!(
+            self.vk,
+            17 | 18 | 0x2C | 0x5B..=0x5D | 0x90 | 0x91 | 162..=165 | 0xA6..=0xB7
+        )
+    }
+
     fn waits_for_edit(self, current: Key, queue: &VecDeque<Key>) -> bool {
         if matches!(self.vk, 8 | 9 | 13 | 27 | 32 | 33..=40) {
             return true;
@@ -505,7 +512,7 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
             return Ok(false.into());
         }
         let wants = self.interested(ctx, k);
-        if !wants && !matches!(k.vk, 17 | 162 | 163) && self.state.origin.borrow().is_some() {
+        if !wants && !k.leaves_text_alone() && self.state.origin.borrow().is_some() {
             self.cancel()
         }
         Ok(wants.into())
@@ -675,6 +682,16 @@ fn english_leaves_shifted_text_and_application_shortcuts_to_the_host() {
             ..shortcut
         }
         .pass_in_english());
+    }
+}
+
+#[test]
+fn modifier_and_media_keys_do_not_cancel_a_sentence() {
+    for vk in [17, 18, 0x2C, 0x5B, 0x90, 164, 0xAD, 0xAF, 0xB3] {
+        assert!(Key::test_plain(vk).leaves_text_alone(), "VK {vk:#X}");
+    }
+    for vk in [8, 13, 37, 65, 0x66, 0x74, 186] {
+        assert!(!Key::test_plain(vk).leaves_text_alone(), "VK {vk:#X}");
     }
 }
 

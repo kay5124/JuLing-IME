@@ -55,6 +55,38 @@ final class InputSessionTests: XCTestCase {
         XCTAssertNil(KeyMapper.map(255, []))
     }
 
+    func testUnconfirmedSentenceNeverLeaksKeysToTheApplication() {
+        let sentence: () -> Void = { [unowned self] in
+            session.reset()
+            for code: UInt16 in [23, 38, 44, 49] { key(code) }
+            XCTAssertEqual(engine.preedit?.text, "中")
+        }
+        let allFlags: [NSEvent.ModifierFlags] = [[], .shift, .control, .option, [.option, .control], [.option, .shift]]
+        for opensChoices in [false, true] {
+            for code in UInt16(0)..<128 {
+                for flags in allFlags {
+                    sentence()
+                    if opensChoices { key(125) }
+                    XCTAssertTrue(key(code, flags).handled, "鍵碼 \(code) flags \(flags.rawValue) 漏給應用程式")
+                }
+            }
+        }
+        for code: UInt16 in [115, 119, 114, 122, 71, 255] {
+            sentence()
+            key(code)
+            XCTAssertEqual(engine.preedit?.text, "中")
+        }
+        sentence()
+        for code: UInt16 in [83, 65, 87] { key(code) }
+        XCTAssertEqual(engine.preedit?.text, "中1.5")
+        let shortcut = key(8, .command)
+        XCTAssertFalse(shortcut.handled)
+        XCTAssertEqual(shortcut.commit, "中1.5")
+        XCTAssertNil(engine.preedit)
+        XCTAssertNil(key(8, .command).commit)
+        for code: UInt16 in [115, 83, 65, 117] { XCTAssertFalse(key(code).handled) }
+    }
+
     func testSecureInputDiscardsWithoutCommit() {
         key(23)
         key(38)

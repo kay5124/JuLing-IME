@@ -34,6 +34,32 @@ pub fn candidate_number(vk: u16, shift: bool) -> Option<usize> {
     }
 }
 
+pub fn keypad(vk: u16) -> Option<u8> {
+    match vk {
+        0x60..=0x69 => Some(b'0' + (vk - 0x60) as u8),
+        0x6A => Some(b'*'),
+        0x6B => Some(b'+'),
+        0x6D => Some(b'-'),
+        0x6E => Some(b'.'),
+        0x6F => Some(b'/'),
+        _ => None,
+    }
+}
+
+pub fn edits_text(vk: u16) -> bool {
+    matches!(
+        vk,
+        BACKSPACE | TAB | ENTER | ESC | 0xE2 | 0xFFBA
+            | SPACE..=DOWN
+            | 0x2D..=0x2E
+            | 0x30..=0x39
+            | 0x41..=0x5A
+            | 0x60..=0x87
+            | 0xBA..=0xC0
+            | 0xDB..=0xDF
+    )
+}
+
 pub fn ascii(vk: u16, shift: bool) -> Option<u8> {
     let (plain, shifted) = match vk {
         0x30..=0x39 => (vk as u8, b")!@#$%^&*("[usize::from(vk - 0x30)]),

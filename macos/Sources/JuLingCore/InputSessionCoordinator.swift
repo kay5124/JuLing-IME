@@ -72,6 +72,17 @@ public final class InputSessionCoordinator {
             return InputResult()
         }
         tracker.keyDown()
+        var result = keyDown(keyCode, flags, repeating: repeating)
+        // 組字中的按鍵若放給應用程式，未確認的整段文字會被蓋掉。
+        if !result.handled, engine.preedit != nil {
+            if flags.contains(.command) { return finish() }
+            result.handled = true
+        }
+        return result
+    }
+
+    private func keyDown(_ keyCode: CGKeyCode, _ flags: NSEvent.ModifierFlags, repeating: Bool) -> InputResult {
+        let caps = flags.contains(.capsLock)
         guard let k = KeyMapper.map(keyCode, flags) else { return InputResult() }
         if !k.option && k.ctrl && k.shift && k.vk == 0xBA {
             return InputResult(handled: true, launchPhrases: !repeating)

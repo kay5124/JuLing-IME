@@ -33,7 +33,7 @@ final class JuLingInputController: IMKInputController {
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         MainActor.assumeIsolated {
-            guard !secureInputChecker(), let event, let client = sender as? IMKTextInput else {
+            guard !secureInputChecker(), let event, let client = textClient(sender) else {
                 discard()
                 return false
             }
@@ -75,9 +75,13 @@ final class JuLingInputController: IMKInputController {
 
     override func commitComposition(_ sender: Any!) {
         MainActor.assumeIsolated {
-            guard let client = sender as? IMKTextInput else { return discard() }
+            guard let client = textClient(sender) else { return discard() }
             finish(client)
         }
+    }
+
+    private func textClient(_ sender: Any!) -> IMKTextInput? {
+        sender as? IMKTextInput ?? client()
     }
 
     override func deactivateServer(_ sender: Any!) {
@@ -126,7 +130,7 @@ final class JuLingInputController: IMKInputController {
         if result.launchPhrases {
             finish(client)
             launch("--phrases")
-        } else if result.handled || result.status != nil {
+        } else if result.handled || result.status != nil || result.commit != nil {
             if let text = result.commit { replaceMarkedText(text, client) }
             render(client, status: result.status)
         }

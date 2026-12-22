@@ -160,6 +160,7 @@ impl Engine {
     }
 
     pub fn press(&mut self, vk: u16, shift: bool, ctrl: bool) -> Option<String> {
+        self.resume_typing(vk, shift, ctrl);
         let action = self.action(vk, shift, ctrl)?;
         if matches!(action, Action::Tone(_)) && self.composition.pending.is_empty() {
             return None;
@@ -578,7 +579,37 @@ impl Engine {
         conversion::output(&text, self.simplified).into_owned()
     }
 
+    /// 選字窗開著時接著打字，先採用目前反白的字再繼續組字。
+    fn resume_typing(&mut self, vk: u16, shift: bool, ctrl: bool) {
+        if self.candidates.is_none() || self.bound_action(vk, shift, ctrl).is_some() {
+            return;
+        }
+        let choices = self.candidates.take();
+        let typing = matches!(
+            self.bound_action(vk, shift, ctrl),
+            Some(
+                Action::Component(..)
+                    | Action::Tone(_)
+                    | Action::Punctuation(_)
+                    | Action::InsertAscii(_)
+            )
+        );
+        let moved = choices.as_ref().is_some_and(|choices| choices.cursor > 0);
+        if !typing || moved {
+            self.candidates = choices;
+        }
+        if typing && moved {
+            self.press(ENTER, false, false);
+        }
+    }
+
+    /// 組字中的按鍵若放給應用程式，未確認的整段文字會被蓋掉。
     fn action(&self, vk: u16, shift: bool, ctrl: bool) -> Option<Action> {
+        self.bound_action(vk, shift, ctrl)
+            .or_else(|| (!self.composition.is_empty() && edits_text(vk)).then_some(Action::Ignore))
+    }
+
+    fn bound_action(&self, vk: u16, shift: bool, ctrl: bool) -> Option<Action> {
         if vk == SPACE && shift && !ctrl {
             return Some(Action::Width);
         }
@@ -667,11 +698,7 @@ impl Engine {
             return Some(Action::OpenPredictions);
         }
         if self.english_segment {
-            if let Some(key) = ascii.or_else(|| {
-                (0x60..=0x69)
-                    .contains(&vk)
-                    .then(|| b'0' + (vk - 0x60) as u8)
-            }) {
+            if let Some(key) = ascii {
                 return Some(Action::InsertAscii(key));
             }
         }
@@ -698,9 +725,10 @@ impl Engine {
             {
                 return Some(Action::OpenPicker);
             }
-            // 組字中的方向鍵若放給應用程式，未確認的文字會被清掉。
-            _ if active && !shift && movement(vk).is_some() => return Some(Action::Ignore),
             _ => {}
+        }
+        if let Some(key) = keypad(vk).filter(|_| active) {
+            return Some(Action::InsertAscii(key));
         }
         let key = ascii?;
         if !shift {
