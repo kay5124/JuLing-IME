@@ -185,7 +185,19 @@ public protocol SettingsBackendProtocol: AnyObject {
 
     func runDiagnostics() -> DiagnosticsReport
     func checkForUpdates() async -> UpdateCheckOutcome
+    func installDownloadedUpdate(_ dmgURL: URL) async throws
+    func relaunchInstalledApp(tab: JuLingSettingsTab) throws
     func openInFinder(_ url: URL)
     func openDownloadedUpdate(_ dmgURL: URL)
     func restartInputMethod() throws
+}
+
+public extension SettingsBackendProtocol {
+    func installDownloadedUpdate(_ dmgURL: URL) async throws {
+        throw JuLingBackendError("目前版本不支援直接安裝更新")
+    }
+
+    func relaunchInstalledApp(tab: JuLingSettingsTab) throws {
+        throw JuLingBackendError("無法重新啟動新版句翎設定")
+    }
 }
