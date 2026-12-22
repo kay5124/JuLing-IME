@@ -8,8 +8,8 @@ func reject(_ reason: String) -> Never {
 
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent()
-let filename = "JuLing-IME-macOS.dmg"
-var dmg = root.appendingPathComponent("dist/\(filename)")
+let allowedFilenames: Set<String> = ["JuLing-IME-macOS.dmg", "JuLing-IME-Setup.exe"]
+var targetFile = root.appendingPathComponent("dist/JuLing-IME-macOS.dmg")
 var key: URL?
 var verifyOnly = false
 var arguments = CommandLine.arguments.dropFirst().makeIterator()
@@ -19,14 +19,15 @@ while let arg = arguments.next() {
         guard let path = arguments.next() else { reject("缺少私鑰路徑。") }
         key = URL(fileURLWithPath: path)
     case "--verify-only": verifyOnly = true
-    case "--dmg":
-        guard let path = arguments.next() else { reject("缺少 DMG 路徑。") }
-        dmg = URL(fileURLWithPath: path)
+    case "--dmg", "--file":
+        guard let path = arguments.next() else { reject("缺少安裝檔路徑。") }
+        targetFile = URL(fileURLWithPath: path)
     default: reject("未知參數。")
     }
 }
-guard verifyOnly == (key == nil), dmg.lastPathComponent == filename else {
-    reject("請指定 --key <PEM 路徑> 或 --verify-only，並使用 \(filename)。")
+let filename = targetFile.lastPathComponent
+guard verifyOnly == (key == nil), allowedFilenames.contains(filename) else {
+    reject("請指定 --key <PEM 路徑> 或 --verify-only，並使用 JuLing-IME-macOS.dmg 或 JuLing-IME-Setup.exe。")
 }
 
 struct Package: Decodable { let version: String }
@@ -49,11 +50,11 @@ func checkSignature() throws {
         index = end
     }
     let publicKey = try P256.Signing.PublicKey(x963Representation: point)
-    let size = try dmg.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-    guard (2...64 * 1024 * 1024).contains(size) else { reject("DMG 大小超出更新規格。") }
-    let hash = SHA256.hash(data: try Data(contentsOf: dmg)).map { String(format: "%02x", $0) }.joined()
+    let size = try targetFile.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+    guard (2...64 * 1024 * 1024).contains(size) else { reject("安裝檔大小超出更新規格。") }
+    let hash = SHA256.hash(data: try Data(contentsOf: targetFile)).map { String(format: "%02x", $0) }.joined()
     let message = Data("v\(version) \(filename) \(hash)".utf8)
-    let file = dmg.appendingPathExtension("sig")
+    let file = targetFile.appendingPathExtension("sig")
     let signature: P256.Signing.ECDSASignature
     if let key {
         let pem = key.path == "/dev/stdin"

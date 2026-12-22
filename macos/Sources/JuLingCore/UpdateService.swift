@@ -32,7 +32,7 @@ private struct VerifiedUpdate {
 }
 
 final class UpdateService {
-    static let publicKeyHex = "04995f533bd1f726fda1f87adaace5ce03c024da676fa57b1f8675263c35ef8e5abe00fad588e26f1599d638630903b9a0e6d00b67622c4a05fd1d2fe64947ba8e"
+    static let publicKeyHex = "04c639fac603fb935495be486952c041c8583dd00beab2f7624fcb3185f238a77c70bf9464266d2642054577a564dee11fbbd4d900fa2326629526fa593d5555ab"
     static let publicKey = Data(stride(from: 0, to: publicKeyHex.count, by: 2).compactMap {
         UInt8(publicKeyHex.dropFirst($0).prefix(2), radix: 16)
     })

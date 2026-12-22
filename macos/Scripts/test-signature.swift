@@ -11,11 +11,13 @@ let image = fixture.appendingPathComponent("dist/JuLing-IME-macOS.dmg")
 let signature = image.appendingPathExtension("sig")
 let keys = P256.Signing.PrivateKey()
 
-func run(_ key: P256.Signing.PrivateKey? = nil, expectSuccess: Bool) throws {
+func run(_ key: P256.Signing.PrivateKey? = nil, file: URL? = nil, expectSuccess: Bool) throws {
     let process = Process()
     let input = Pipe()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
-    process.arguments = [tool.path] + (key == nil ? ["--verify-only"] : ["--key", "/dev/stdin"])
+    var args = [tool.path] + (key == nil ? ["--verify-only"] : ["--key", "/dev/stdin"])
+    if let file { args += ["--file", file.path] }
+    process.arguments = args
     process.standardInput = input
     try process.run()
     if let key { try input.fileHandleForWriting.write(contentsOf: Data(key.pemRepresentation.utf8)) }
@@ -44,4 +46,12 @@ try Data("abcd".utf8).write(to: image)
 try run(expectSuccess: false)
 try raw.dropLast().write(to: signature)
 try run(expectSuccess: false)
-print("已驗證簽章格式、錯誤私鑰、內容變更與截斷簽章。")
+
+let exe = fixture.appendingPathComponent("dist/JuLing-IME-Setup.exe")
+try Data("MZtest".utf8).write(to: exe)
+try run(keys, file: exe, expectSuccess: true)
+try run(file: exe, expectSuccess: true)
+let badAsset = fixture.appendingPathComponent("dist/other.bin")
+try Data("abc".utf8).write(to: badAsset)
+try run(keys, file: badAsset, expectSuccess: false)
+print("已驗證雙平台簽章格式、錯誤私鑰、內容變更、非法檔名與截斷簽章。")
