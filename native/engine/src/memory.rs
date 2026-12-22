@@ -93,6 +93,10 @@ fn remove_interrupted_writes(dir: &Path) -> io::Result<()> {
 }
 
 impl Update {
+    pub fn merge(&mut self, later: Self) {
+        self.choices.extend(later.choices);
+    }
+
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         Memory::update(dir, false, |state| {
             if !state.enabled || state.generation != self.generation {

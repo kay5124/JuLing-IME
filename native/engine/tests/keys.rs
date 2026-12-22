@@ -396,6 +396,71 @@ fn contextual_homophones_stay_in_the_preview_and_commit() {
     }
 }
 
+fn remember(dir: &DataDir, keys: &str, choice: &str) {
+    let mut engine = dir.engine();
+    type_keys(&mut engine, keys);
+    key(&mut engine, DOWN);
+    select_popup_text(&mut engine, choice);
+    assert!(key(&mut engine, ENTER).unwrap().ends_with(choice));
+}
+
+#[test]
+fn remembered_words_yield_to_the_surrounding_sentence() {
+    for (keys, choice, sentence, expected) in [
+        ("y94", "在", "au/6wu0 y94vu. ", "明天再修"),
+        ("y94", "再", "vu04y94y94ru8 ", "現在在家"),
+        ("nji3", "鎖", "ji3nji3", "我所"),
+        ("g4", "事", "ji3g4", "我是"),
+        ("vu;3", "享", "ji3vu;3", "我想"),
+        ("294", "待", "ji3294su3", "我帶你"),
+        ("au/6wu0 y94", "在", "au/6wu0 y94vu. ", "明天再修"),
+    ] {
+        let dir = DataDir::new();
+        remember(&dir, keys, choice);
+        let mut engine = dir.engine();
+        type_keys(&mut engine, sentence);
+        assert_eq!(engine.view(), expected, "記住「{choice}」");
+        key(&mut engine, DOWN);
+        let current = expected.chars().next_back().unwrap();
+        assert!(
+            engine
+                .inline_popup()
+                .starts_with(&format!("▶ 1. {current}")),
+            "記住「{choice}」：{}",
+            engine.inline_popup()
+        );
+    }
+}
+
+#[test]
+fn preference_still_decides_when_the_sentence_gives_no_evidence() {
+    let dir = DataDir::new();
+    remember(&dir, "su3", "妳");
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "su3ql3");
+    assert_eq!(engine.view(), "妳跑");
+}
+
+#[test]
+fn a_correction_inside_a_sentence_only_sticks_to_that_sentence() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "au/6wu0 y94");
+    key(&mut engine, DOWN);
+    select_popup_text(&mut engine, "在");
+    type_keys(&mut engine, "vu. ");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("明天在修"));
+    let mut engine = dir.engine();
+    for (keys, expected) in [
+        ("au/6wu0 y94vu. ", "明天在修"),
+        ("au/6wu0 y94gji ", "明天再說"),
+    ] {
+        type_keys(&mut engine, keys);
+        assert_eq!(engine.view(), expected);
+        key(&mut engine, ENTER);
+    }
+}
+
 #[test]
 fn manual_choice_wins_and_auto_selection_is_remembered() {
     let dir = DataDir::new();

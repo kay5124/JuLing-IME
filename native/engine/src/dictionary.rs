@@ -210,6 +210,30 @@ pub fn words(key: &[u8]) -> impl Iterator<Item = (&'static str, f64)> {
     std::iter::from_fn(move || Some((tokens.next()?, tokens.next()?.parse().unwrap())))
 }
 
+pub fn segment(keys: &[[u8; 2]]) -> (Vec<std::ops::Range<usize>>, f64) {
+    let mut best = vec![(f64::NEG_INFINITY, 0); keys.len() + 1];
+    best[0].0 = 0.0;
+    for start in 0..keys.len() {
+        for end in start + 1..=keys.len().min(start + MAX_SPAN) {
+            if let Some((_, weight)) = words(keys[start..end].as_flattened()).next() {
+                let score = best[start].0 + weight;
+                if score > best[end].0 {
+                    best[end] = (score, start);
+                }
+            }
+        }
+    }
+    let mut spans = Vec::new();
+    let mut end = keys.len();
+    while end > 0 {
+        let start = best[end].1;
+        spans.push(start..end);
+        end = start;
+    }
+    spans.reverse();
+    (spans, best[keys.len()].0)
+}
+
 pub fn title_reading(title: &str) -> String {
     let boundaries: Vec<usize> = title
         .char_indices()

@@ -3,6 +3,7 @@ use std::{borrow::Cow, ops::Range};
 use crate::{
     bopomofo::Syllable,
     candidates,
+    context::Choice,
     dictionary::{self, Prediction, MAX_SPAN},
     Preedit,
 };
@@ -240,10 +241,11 @@ impl Composition {
             self.selected
                 .retain(|word| word.span.start >= self.cursor || word.span.end <= self.cursor);
         }
-        let mut selected: Vec<Word> = std::mem::take(&mut self.selected);
-        if selected.is_empty() {
+        if self.selected.is_empty() {
             return None;
         }
+        let committed = self.best_path();
+        let mut selected: Vec<Word> = std::mem::take(&mut self.selected);
         selected.sort_by_key(|word| word.span.start);
         let mut choices: Vec<(Vec<u8>, Cow<'static, str>)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -289,7 +291,6 @@ impl Composition {
 
         // 若手動選字拆開了原本字典會自動選出的多字詞（例如只改其中一字、另一字沿用記憶），
         // 也記住該區間實際送出的組合詞。
-        let committed = self.best_path();
         let unfixed = self.best_path_inner(false);
         for word in unfixed {
             if word.span.len() < 2 || word.span.len() > MAX_SPAN {
@@ -314,7 +315,48 @@ impl Composition {
             }
         }
 
-        self.memory.learn(choices.into_iter())
+        let mut update = self.memory.learn(choices.into_iter())?;
+        if self.auto_select {
+            let corrections = self.contextual_corrections(&selected, &committed);
+            if let Some(later) = self.memory.learn(corrections.into_iter()) {
+                update.merge(later);
+            }
+        }
+        Some(update)
+    }
+
+    /// 前後文會蓋過這次手選時，連同前後詞一起記，同一句才沿用，不影響其他句子。
+    fn contextual_corrections(
+        &self,
+        selected: &[Word],
+        committed: &[Word],
+    ) -> Vec<(Vec<u8>, Cow<'static, str>)> {
+        let replayed = self.best_path_inner(false);
+        let mut corrections = Vec::new();
+        for word in selected {
+            if text_in(&replayed, &word.span).as_deref() == Some(word.text.as_ref()) {
+                continue;
+            }
+            let neighbour = |found: Option<&Word>| {
+                found
+                    .filter(|w| self.syllables[w.span.start] != LITERAL)
+                    .map(|w| w.span.clone())
+            };
+            let before = neighbour(committed.iter().find(|w| w.span.end == word.span.start));
+            let after = neighbour(committed.iter().find(|w| w.span.start == word.span.end));
+            let span =
+                before.map_or(word.span.start, |s| s.start)..after.map_or(word.span.end, |s| s.end);
+            if span == word.span || span.len() > MAX_SPAN {
+                continue;
+            }
+            if let Some(text) = text_in(committed, &span) {
+                corrections.push((
+                    self.syllables[span].as_flattened().to_vec(),
+                    Cow::Owned(text),
+                ));
+            }
+        }
+        corrections
     }
 
     pub fn insert_component(&mut self, group: usize, value: u16) {
@@ -445,9 +487,9 @@ impl Composition {
                 }
             }
         }
-        let current = self
-            .best_path()
-            .into_iter()
+        let path = self.best_path();
+        let current = path
+            .iter()
             .find(|word| word.span.contains(&(end - 1)))
             .and_then(|word| word.character(end - 1));
         if let Some(current) = current {
@@ -464,6 +506,8 @@ impl Composition {
                     .memory
                     .get(self.syllables[word.span.clone()].as_flattened())
                     == Some(word.text.as_ref())
+                    && (!self.auto_select
+                        || text_in(&path, &word.span).as_deref() == Some(word.text.as_ref()))
             })
         {
             choices[..=index].rotate_right(1);
@@ -564,7 +608,10 @@ impl Composition {
                 let end = start + index + 1;
                 let reading = &key[..(index + 1) * 2];
                 let learned = if self.auto_select && index > 0 {
-                    self.memory.get_cow(reading).map(|text| (text, 0.0))
+                    self.memory.get_cow(reading).map(|text| {
+                        let (_, weight) = dictionary::segment(reading.as_chunks::<2>().0);
+                        (text, weight + crate::context::PREFERENCE)
+                    })
                 } else {
                     None
                 };
@@ -600,7 +647,7 @@ impl Composition {
         result
     }
 
-    fn rerank(&self, words: &mut [Word], use_fixed: bool) {
+    fn rerank(&self, words: &mut Vec<Word>, use_fixed: bool) {
         let fixed_words: Vec<&Word> = if use_fixed {
             self.visible_fixed().collect()
         } else {
@@ -609,26 +656,49 @@ impl Composition {
                 .collect()
         };
         let mut fixed = fixed_words.into_iter().peekable();
-        for i in 0..words.len() {
-            let word = &words[i];
-            if fixed.next_if(|f| f.span == word.span).is_some() {
+        let mut i = 0;
+        while i < words.len() {
+            let span = words[i].span.clone();
+            if fixed.next_if(|f| f.span == span).is_some() {
+                i += 1;
                 continue;
             }
-            let left = i
-                .checked_sub(1)
-                .map(|j| words[j].text.as_ref())
-                .unwrap_or_default();
-            let right = words
-                .get(i + 1)
-                .map(|w| w.text.as_ref())
-                .unwrap_or_default();
-            let key = self.syllables[word.span.clone()].as_flattened();
-            if let Some(text) = self
-                .memory
-                .get_cow(key)
-                .or_else(|| crate::context::select(key, left, right).map(Cow::Borrowed))
-            {
-                words[i].text = text;
+            let neighbour = |index: Option<usize>| {
+                index
+                    .and_then(|index| words.get(index))
+                    .filter(|word| self.syllables[word.span.start] != LITERAL)
+                    .map_or("", |word| word.text.as_ref())
+            };
+            let left = neighbour(i.checked_sub(1));
+            let right = neighbour(Some(i + 1));
+            let keys = &self.syllables[span.clone()];
+            let Some(remembered) = self.memory.get_cow(keys.as_flattened()) else {
+                if let Some(text) = crate::context::select(keys.as_flattened(), left, right) {
+                    words[i].text = Cow::Borrowed(text);
+                }
+                i += 1;
+                continue;
+            };
+            let beside_handpicked = self
+                .selected
+                .iter()
+                .any(|word| word.span.end == span.start || word.span.start == span.end);
+            match crate::context::weigh(keys, &remembered, left, right, beside_handpicked) {
+                Choice::Remembered => {
+                    words[i].text = remembered;
+                    i += 1;
+                }
+                Choice::Natural(pieces) => {
+                    let next = i + pieces.len();
+                    words.splice(
+                        i..=i,
+                        pieces.into_iter().map(|(piece, text)| Word {
+                            span: span.start + piece.start..span.start + piece.end,
+                            text: Cow::Borrowed(text),
+                        }),
+                    );
+                    i = next;
+                }
             }
         }
     }
@@ -640,6 +710,17 @@ impl Composition {
                 || self.cursor >= word.span.end
         })
     }
+}
+
+fn text_in(path: &[Word], span: &Range<usize>) -> Option<String> {
+    span.clone()
+        .map(|index| {
+            path.iter()
+                .find(|word| word.span.contains(&index))?
+                .character(index)
+                .map(|word| word.text)
+        })
+        .collect()
 }
 
 impl Word {

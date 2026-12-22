@@ -1,6 +1,74 @@
 use crate::dictionary;
+use std::ops::Range;
+
+pub const PREFERENCE: f64 = 0.6;
+const NEAR_TIE: f64 = 0.3;
+
+pub type Pieces = Vec<(Range<usize>, &'static str)>;
+
+pub enum Choice {
+    Remembered,
+    Natural(Pieces),
+}
+
+/// 記憶只是偏好：單字與同音字比詞頻加前後文，多字詞只在外側前後文明顯支持別的寫法時讓位。
+pub fn weigh(
+    keys: &[[u8; 2]],
+    remembered: &str,
+    left: &str,
+    right: &str,
+    beside_handpicked: bool,
+) -> Choice {
+    let (pieces, score) = natural(keys, left, right);
+    let support = context(left, remembered, right) + PREFERENCE;
+    let keeps = if let [(_, text)] = pieces[..] {
+        let same_person = ["你妳您", "他她它牠祂"]
+            .iter()
+            .any(|group| group.contains(remembered) && group.contains(text));
+        let ignores_frequency = keys.len() > 1 || same_person || beside_handpicked;
+        let weight = |word: &str| {
+            dictionary::words(keys.as_flattened())
+                .find(|(text, _)| *text == word)
+                .map_or(f64::NEG_INFINITY, |(_, weight)| weight)
+        };
+        left.is_empty() && right.is_empty()
+            || ignores_frequency && support >= context(left, text, right)
+            || context(left, remembered, right) + weight(remembered) + NEAR_TIE >= score
+    } else {
+        support >= score - natural(keys, "", "").1
+    };
+    if keeps {
+        Choice::Remembered
+    } else {
+        Choice::Natural(pieces)
+    }
+}
+
+fn natural(keys: &[[u8; 2]], left: &str, right: &str) -> (Pieces, f64) {
+    let (spans, _) = dictionary::segment(keys);
+    let top = |span: &Range<usize>| {
+        dictionary::words(keys[span.clone()].as_flattened())
+            .next()
+            .map_or("", |(text, _)| text)
+    };
+    let mut pieces = Pieces::new();
+    let mut total = 0.0;
+    for (i, span) in spans.iter().enumerate() {
+        let before = pieces.last().map_or(left, |(_, text)| *text);
+        let after = spans.get(i + 1).map_or(right, top);
+        if let Some((text, score)) = scored(keys[span.clone()].as_flattened(), before, after) {
+            total += score;
+            pieces.push((span.clone(), text));
+        }
+    }
+    (pieces, total)
+}
 
 pub fn select(key: &[u8], left: &str, right: &str) -> Option<&'static str> {
+    scored(key, left, right).map(|(text, _)| text)
+}
+
+fn scored(key: &[u8], left: &str, right: &str) -> Option<(&'static str, f64)> {
     let mut choices = dictionary::words(key).take(8);
     let (first, base) = choices.next()?;
     let mut best = first;
@@ -18,7 +86,7 @@ pub fn select(key: &[u8], left: &str, right: &str) -> Option<&'static str> {
             best = candidate;
         }
     }
-    Some(best)
+    Some((best, score))
 }
 
 fn context(left: &str, word: &str, right: &str) -> f64 {
@@ -48,6 +116,8 @@ fn context(left: &str, word: &str, right: &str) -> f64 {
         "的" => starts("人事話名書車家問東資電時朋東款"),
         "得" => ends("說做跑走吃睡寫打學過變看聽") && starts("很太真好不快慢清懂到見完"),
         "地" => ends("慢快心細輕") && starts("說走看聽做寫跑"),
+        "帶" => starts("你我他她您來去走回"),
+        "當心" => ends("請"),
         "需要" => starts("幫提處重等先申使"),
         "是" => starts("否真我你他這那正因不"),
         "事" => starts("情件故") || ends("沒做有"),
