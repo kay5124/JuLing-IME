@@ -96,12 +96,13 @@ struct Shortcut: Identifiable, Equatable {
     var id: String { title }
 
     static let all = [
-        Shortcut(title: "切換中文和英文", choices: [["Shift"]]),
-        Shortcut(title: "切換繁體和簡體", choices: [["Control", "Shift", "G"]]),
-        Shortcut(title: "切換半形和全形標點", choices: [["Shift", "空白鍵"]]),
-        Shortcut(title: "叫出話術", choices: [["Control", ";"], [";;"]]),
-        Shortcut(title: "編輯話術庫", choices: [["Control", "Shift", ";"]]),
-        Shortcut(title: "換成其他輸入法", choices: [["Control", "空白鍵"]]),
+        Shortcut(title: "切換中文和英文", choices: [["⇧ Shift"]]),
+        Shortcut(title: "切換繁體和簡體", choices: [["⌃", "⇧", "G"]]),
+        Shortcut(title: "切換半形和全形標點", choices: [["⇧", "空白鍵"]]),
+        Shortcut(title: "輸入中文標點", choices: [["⌃", "標點"], ["⌥", "標點"]]),
+        Shortcut(title: "叫出話術", choices: [["⌃", ";"], [";;"]]),
+        Shortcut(title: "編輯話術庫", choices: [["⌃", "⇧", ";"]]),
+        Shortcut(title: "換成其他輸入法", choices: [["⌃", "空白鍵"]]),
     ]
 }
 

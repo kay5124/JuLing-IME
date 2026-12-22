@@ -41,7 +41,7 @@ final class InputSessionTests: XCTestCase {
             XCTAssertEqual(KeyMapper.map(UInt16(code), [])?.vk, UInt16(vk))
         }
         XCTAssertNil(KeyMapper.map(0, .command))
-        XCTAssertNil(KeyMapper.map(0, .option))
+        XCTAssertEqual(KeyMapper.map(43, .option), MappedKey(0xBC, false, false, true))
         XCTAssertNil(KeyMapper.map(255, []))
     }
 
@@ -221,5 +221,46 @@ final class InputSessionTests: XCTestCase {
         XCTAssertEqual(engine.preedit?.text, "中，A ")
         XCTAssertEqual(key(36).commit, "中，A ")
         XCTAssertNil(engine.preedit)
+    }
+
+    func testShiftWithZeroKeyCodeAndOptionPunctuation() throws {
+        // 模擬 macOS InputMethodKit TSM 傳入 keyCode == 0 的 flagsChanged Shift 事件
+        XCTAssertFalse(session.english)
+        XCTAssertFalse(modifier(0, .shift).handled)
+        let toEng = modifier(0, [])
+        XCTAssertTrue(toEng.handled)
+        XCTAssertEqual(toEng.status, "英")
+        XCTAssertTrue(session.english)
+
+        XCTAssertFalse(modifier(0, .shift).handled)
+        let toZh = modifier(0, [])
+        XCTAssertTrue(toZh.handled)
+        XCTAssertEqual(toZh.status, "中")
+        XCTAssertFalse(session.english)
+
+        // CapsLock 狀態變更在 keyCode == 0 時也能偵測
+        XCTAssertEqual(modifier(0, .capsLock).status, "半形 · 大寫")
+        XCTAssertEqual(modifier(0, []).status, "半形")
+
+        // Option + 標點與 Control + 標點相同（全形與半形皆保留底線，不誤攔 Option+字母/方向鍵）
+        try backend.saveFullWidth(true)
+        engine.refreshMode()
+        XCTAssertFalse(key(0, .option).handled)    // Option + A 放行
+        XCTAssertFalse(key(123, .option).handled)  // Option + Left 放行
+        XCTAssertTrue(key(43, .option).handled)    // Option + , -> ，
+        XCTAssertTrue(key(47, .option).handled)    // Option + . -> 。
+        XCTAssertTrue(key(39, .option).handled)    // Option + ' -> 、
+        XCTAssertTrue(key(44, .option).handled)    // Option + / -> ？
+        XCTAssertTrue(key(41, .option).handled)    // Option + ; -> ；（不誤開話術）
+        XCTAssertTrue(key(18, [.option, .shift]).handled) // Option + Shift + 1 -> ！
+        XCTAssertEqual(engine.preedit?.text, "，。、？；！")
+        XCTAssertEqual(key(36).commit, "，。、？；！")
+
+        try backend.saveFullWidth(false)
+        engine.refreshMode()
+        XCTAssertTrue(key(43, .option).handled)
+        XCTAssertTrue(key(41, .option).handled)
+        XCTAssertEqual(engine.preedit?.text, ",;")
+        XCTAssertEqual(key(36).commit, ",;")
     }
 }

@@ -53,6 +53,9 @@ public final class InputSessionCoordinator {
         guard engine.preedit != nil || engine.canSwitchLanguage else { return InputResult() }
         var result = toggleLanguage()
         result.handled = !result.discard
+        if result.handled {
+            result.status = english ? "英" : "中"
+        }
         return result
     }
 
@@ -61,26 +64,34 @@ public final class InputSessionCoordinator {
         guard !secureInputChecker() else { return discard() }
         let caps = flags.contains(.capsLock)
         if flagsChanged {
+            let capsChanged = tracker.capsLockChanged(keyCode, flags)
             if tracker.flagsChanged(keyCode, flags) { return shiftReleased() }
-            if keyCode == 57 {
+            if capsChanged {
                 return InputResult(status: engine.widthLabel + (caps ? " · 大寫" : ""))
             }
             return InputResult()
         }
         tracker.keyDown()
         guard let k = KeyMapper.map(keyCode, flags) else { return InputResult() }
-        if k.ctrl && k.shift && k.vk == 0xBA {
+        if !k.option && k.ctrl && k.shift && k.vk == 0xBA {
             return InputResult(handled: true, launchPhrases: !repeating)
         }
-        if k.ctrl && k.shift && k.vk == 71 {
+        if !k.option && k.ctrl && k.shift && k.vk == 71 {
             if !repeating { engine.toggleSimplified() }
             return InputResult(handled: true)
         }
-        if k.shift && !k.ctrl && k.vk == 32 {
+        if !k.option && k.shift && !k.ctrl && k.vk == 32 {
             if !repeating { engine.toggleWidth() }
             return InputResult(handled: true, status: engine.widthLabel + (caps ? " · 大寫" : ""))
         }
-        guard !english, engine.wants(k.vk, shift: k.shift, ctrl: k.ctrl) else { return InputResult() }
+        guard !english else { return InputResult() }
+        if k.option {
+            guard !k.ctrl else { return InputResult() }
+            let mappedVK = (k.vk == 0xBA && !k.shift) ? KeyMapper.optionSemicolonVK : k.vk
+            guard engine.wants(mappedVK, shift: k.shift, ctrl: true) else { return InputResult() }
+            return InputResult(handled: true, commit: engine.press(mappedVK, shift: k.shift, ctrl: true))
+        }
+        guard engine.wants(k.vk, shift: k.shift, ctrl: k.ctrl) else { return InputResult() }
         if repeating && (k.vk == 13 || k.vk == 0xBA) { return InputResult(handled: true) }
         return InputResult(handled: true, commit: engine.press(k.vk, shift: k.shift, ctrl: k.ctrl))
     }

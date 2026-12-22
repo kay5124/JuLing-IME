@@ -207,16 +207,16 @@ final class JuLingInputController: IMKInputController {
                 entry.state = checked ? .on : .off
                 entry.isEnabled = !secure
             }
-            item(1, "簡體輸出　Ctrl+Shift+G", engine.simplified)
-            item(5, "目前\(engine.widthLabel)標點　Shift + 空白鍵")
+            item(1, "簡體輸出　⌃⇧G", engine.simplified)
+            item(5, "目前\(engine.widthLabel)標點　⇧空白鍵")
             item(4, "自動選字", engine.autoSelect)
             item(8, "中英混打", engine.mixedInput)
-            item(9, "即時預測　Tab", engine.prediction)
+            item(9, "即時預測　⇥", engine.prediction)
             item(10, "橫排候選", engine.horizontal)
             item(11, "選字記憶", engine.memoryEnabled)
-            item(3, "英文輸入　Shift", session.english)
+            item(3, "英文輸入　⇧", session.english)
             menu.addItem(.separator())
-            item(2, "編輯話術庫…　Ctrl+Shift+;")
+            item(2, "編輯話術庫…　⌃⇧;")
             item(6, "句翎設定…　引擎 v\(JuLingEngineClient.version)")
             item(7, "檢查更新…")
             menu.addItem(.separator())

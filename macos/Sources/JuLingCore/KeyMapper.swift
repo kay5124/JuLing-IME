@@ -4,15 +4,19 @@ public struct MappedKey: Equatable {
     public let vk: UInt16
     public let shift: Bool
     public let ctrl: Bool
+    public let option: Bool
 
-    init(_ vk: UInt16, _ shift: Bool, _ ctrl: Bool) {
+    init(_ vk: UInt16, _ shift: Bool, _ ctrl: Bool, _ option: Bool = false) {
         self.vk = vk
         self.shift = shift
         self.ctrl = ctrl
+        self.option = option
     }
 }
 
 public enum KeyMapper {
+    public static let optionSemicolonVK: UInt16 = 0xFFBA
+
     private static let codes: [CGKeyCode: UInt16] = [
         0: 65, 11: 66, 8: 67, 2: 68, 14: 69, 3: 70, 5: 71, 4: 72, 34: 73,
         38: 74, 40: 75, 37: 76, 46: 77, 45: 78, 31: 79, 35: 80, 12: 81,
@@ -25,7 +29,12 @@ public enum KeyMapper {
     ]
 
     public static func map(_ keyCode: CGKeyCode, _ flags: NSEvent.ModifierFlags) -> MappedKey? {
-        guard flags.intersection([.command, .option]).isEmpty, let vk = codes[keyCode] else { return nil }
-        return MappedKey(vk, flags.contains(.shift), flags.contains(.control))
+        guard !flags.contains(.command), let vk = codes[keyCode] else { return nil }
+        return MappedKey(
+            vk,
+            flags.contains(.shift),
+            flags.contains(.control),
+            flags.contains(.option)
+        )
     }
 }

@@ -589,6 +589,9 @@ impl Engine {
             if self.phrases.is_some() || self.candidates.is_some() {
                 return None;
             }
+            if vk == 0xFFBA && !shift {
+                return punctuation(b';', true, self.full_width).map(Action::Punctuation);
+            }
             return ascii
                 .and_then(|key| punctuation(key, true, self.full_width))
                 .map(Action::Punctuation);
