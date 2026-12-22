@@ -36,7 +36,7 @@ jobs:
         run: |
           swift test --package-path macos
           bash macos/Scripts/build.sh --arch universal
-          lipo -verify_arch arm64 x86_64 dist/JuLing.app/Contents/MacOS/JuLing
+          lipo dist/JuLing.app/Contents/MacOS/JuLing -verify_arch arm64 x86_64
           swift macos/Scripts/test-signature.swift
       - name: 隔離安裝、更新、移除與打包
         run: |

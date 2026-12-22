@@ -717,16 +717,16 @@ mod tests {
         let folder = Folder::new("width-image");
         let half = folder.0.join("JuLingHalf.ico");
         let full = folder.0.join("JuLingFull.ico");
-        write_icon(&half);
+        write_icon(&full);
         let window = open(record, &folder.0, &folder.0);
         let app = APP.with(|app| app.borrow().clone()).unwrap();
         assert!(app.main.image.get().is_invalid());
         let first = app.width.image.get();
         assert!(alive(first));
 
-        std::fs::remove_file(&half).unwrap();
-        write_icon(&full);
-        juling_engine::save_full_width(&folder.0, true).unwrap();
+        std::fs::remove_file(&full).unwrap();
+        write_icon(&half);
+        juling_engine::save_full_width(&folder.0, false).unwrap();
         send(window, WIDTH_CHANGED, 0, 0);
         let second = app.width.image.get();
         assert!(alive(second) && !alive(first));
@@ -735,7 +735,7 @@ mod tests {
         send(window, WIDTH_CHANGED, 0, 0);
         assert!(app.width.image.get().is_invalid() && !alive(second));
 
-        juling_engine::save_full_width(&folder.0, true).unwrap();
+        juling_engine::save_full_width(&folder.0, false).unwrap();
         send(window, WIDTH_CHANGED, 0, 0);
         let last = app.width.image.get();
         assert!(alive(last));

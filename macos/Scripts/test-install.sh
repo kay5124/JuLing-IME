@@ -42,7 +42,7 @@ python3 - "$scripts/.." <<'PY'
 import plistlib, sys
 from pathlib import Path
 
-macos = Path(sys.argv[1])
+macos = Path(sys.argv[1]).resolve()
 info = plistlib.loads((macos / "Resources/Info.plist").read_bytes())
 assert not info.get("LSBackgroundOnly"), "Info.plist 禁止使用 LSBackgroundOnly，請改用 LSUIElement"
 assert info.get("LSUIElement") is True, "Info.plist 必須設定 LSUIElement=true"
@@ -60,6 +60,8 @@ for swift_file in (macos / "Scripts").glob("*.swift"):
 replace_src = (macos / "Scripts/replace.swift").read_text(encoding="utf-8")
 assert "com.apple.IntlDataCache" in replace_src, "replace.swift 安裝時必須刷新使用者 IntlDataCache 避免系統設定不顯示新輸入法"
 assert "runningApplications(withBundleIdentifier:" in replace_src, "replace.swift 必須透過 NSRunningApplication 補抓已 unlink 的舊版 IMK 行程"
+macos_wf = (macos.parent / ".github/workflows/macos.yml").read_text(encoding="utf-8")
+assert ("lipo " + "-verify_arch") not in macos_wf, "macos.yml 的 lipo 必須把輸入檔放在 -verify_arch 前面"
 print("macOS IMK 靜態結構檢查通過")
 PY
 echo '已驗證安裝、精確停止舊行程、保留同名程式、原地更新及卸載。'

@@ -164,13 +164,13 @@ mod tests {
                     .is_ok_and(|tip| tip.contains(width))
             };
             let mut engine = juling_engine::Engine::new(dir.clone());
-            let half = expect("半形");
+            let full = expect("全形");
             engine.toggle_width();
-            let full = half && expect("全形");
-            let saved = preferences::Preference::FullWidth.save(&dir, false);
-            let restored = full && expect("半形");
+            let half = full && expect("半形");
+            let saved = preferences::Preference::FullWidth.save(&dir, true);
+            let restored = half && expect("全形");
             unsafe { SetEvent(HANDLE(event as _)).unwrap() };
-            (half, full, saved.is_ok(), restored)
+            (full, half, saved.is_ok(), restored)
         });
         let result = icon::run(notify, &assets, Some(folder.0.clone()), &exit);
         let states = driver.join().unwrap();
