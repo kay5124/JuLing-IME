@@ -25,9 +25,13 @@ impl ITfCompositionSink_Impl for Sink_Impl {
         if self.ended.replace(true) {
             return Ok(());
         }
+        let mut kept = None;
         if let Some(state) = self.state.upgrade() {
             let active = state.inline.borrow().clone();
-            if active.is_some_and(|a| Rc::ptr_eq(&a.ended, &self.ended)) {
+            if let Some(active) = active.filter(|a| Rc::ptr_eq(&a.ended, &self.ended)) {
+                kept = state
+                    .confirm_sentence()
+                    .map(|text| (text, active.context.clone()));
                 state.inline.take();
                 state.reset();
             }
@@ -36,7 +40,10 @@ impl ITfCompositionSink_Impl for Sink_Impl {
             unsafe {
                 let expected = self.expected.borrow().clone();
                 if let Ok(range) = verified_range(composition, ec, &expected) {
-                    let _ = erase(&range, ec);
+                    let _ = match kept.filter(|(_, ctx)| !protected(ctx, ec, &range)) {
+                        Some((text, _)) => replace(&range, ec, &expected, &text),
+                        None => erase(&range, ec),
+                    };
                 }
             }
         }
@@ -47,6 +54,14 @@ impl ITfCompositionSink_Impl for Sink_Impl {
 unsafe fn erase(range: &ITfRange, ec: u32) -> Result<()> {
     let empty = [0u16];
     range.SetText(ec, 0, &empty[..0])
+}
+
+unsafe fn replace(range: &ITfRange, ec: u32, current: &[u16], text: &str) -> Result<()> {
+    let text: Vec<u16> = text.encode_utf16().collect();
+    if text != current {
+        range.SetText(ec, 0, &text)?;
+    }
+    Ok(())
 }
 
 unsafe fn position(
@@ -176,10 +191,8 @@ impl Inline {
         let changed = (|| -> Result<()> {
             let range = self.owned_range(ec)?;
             if let Some(commit) = commit.filter(|_| !protected(&self.context, ec, &range)) {
-                let text: Vec<u16> = commit.encode_utf16().collect();
-                if text != *self.expected.borrow() {
-                    range.SetText(ec, 0, &text)?;
-                }
+                let current = self.expected.borrow().clone();
+                replace(&range, ec, &current, commit)?;
                 range.Collapse(ec, TF_ANCHOR_END)?;
                 set_selection(&self.context, ec, range)
             } else {
@@ -190,14 +203,15 @@ impl Inline {
         changed.and(end)
     }
 
-    pub(crate) fn cancel(self: Rc<Self>, client: u32) {
+    pub(crate) fn close(self: Rc<Self>, client: u32, commit: Option<String>) {
         if self.ended.get() {
             return;
         }
         let context = self.context.clone();
-        let session: ITfEditSession = Cancel {
+        let session: ITfEditSession = Close {
             _life: Lifetime::new(),
             inline: self.clone(),
+            commit,
         }
         .into();
         unsafe {
@@ -214,13 +228,14 @@ impl Inline {
 }
 
 #[implement(ITfEditSession)]
-struct Cancel {
+struct Close {
     _life: Lifetime,
     inline: Rc<Inline>,
+    commit: Option<String>,
 }
 
-impl ITfEditSession_Impl for Cancel_Impl {
+impl ITfEditSession_Impl for Close_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
-        unsafe { self.inline.finish(ec, None) }
+        unsafe { self.inline.finish(ec, self.commit.as_deref()) }
     }
 }

@@ -340,7 +340,7 @@ impl ITfLangBarItemButton_Impl for Menu_Impl {
                 }
             }
             3 => {
-                self.state.reset();
+                self.state.settle();
                 self.state.change_language();
             }
             _ => return Err(E_INVALIDARG.into()),

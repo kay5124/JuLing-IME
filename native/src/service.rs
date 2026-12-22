@@ -44,6 +44,22 @@ pub struct State {
 
 impl State {
     pub fn reset(&self) {
+        self.end(None);
+    }
+
+    /// 離開輸入框時先確認整句，避免未確認的文字消失。
+    pub(crate) fn settle(&self) {
+        self.end(self.confirm_sentence());
+    }
+
+    pub(crate) fn confirm_sentence(&self) -> Option<String> {
+        if self.secure.get() || self.inline.borrow().is_none() {
+            return None;
+        }
+        self.engine.try_borrow_mut().ok()?.confirm_sentence()
+    }
+
+    fn end(&self, commit: Option<String>) {
         let inline = self.inline.take();
         self.epoch.set(self.epoch.get().wrapping_add(1));
         self.pending.set(None);
@@ -55,7 +71,7 @@ impl State {
         self.sync_icon();
         self.popup.hide();
         if let Some(current) = inline {
-            current.cancel(self.client.get());
+            current.close(self.client.get(), commit);
         }
     }
 
@@ -156,7 +172,7 @@ impl State {
         if self.secure.get() {
             return;
         }
-        self.reset();
+        self.settle();
         let started = self.tool_path(name).and_then(|exe| {
             std::process::Command::new(&exe)
                 .args(args)
@@ -256,7 +272,7 @@ impl ITfTextInputProcessor_Impl for Tip_Impl {
         Ok(())
     }
     fn Deactivate(&self) -> Result<()> {
-        self.cancel();
+        self.leave();
         if let Ok(mut engine) = self.state.engine.try_borrow_mut() {
             engine.disconnect();
         }
@@ -438,6 +454,11 @@ impl Tip_Impl {
         self.state.reset();
     }
 
+    fn leave(&self) {
+        self.state.settle();
+        self.cancel();
+    }
+
     fn pass_key_down(&self, k: Key) -> bool {
         if self.state.retry_icon.get() {
             self.state.notify_icon(false);
@@ -480,7 +501,7 @@ impl Tip_Impl {
 impl ITfKeyEventSink_Impl for Tip_Impl {
     fn OnSetFocus(&self, foreground: BOOL) -> Result<()> {
         if !foreground.as_bool() {
-            self.cancel()
+            self.leave()
         } else {
             self.state.refresh();
         }
@@ -496,7 +517,7 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
         }
         self.shift.set(false);
         let Some(ctx) = ctx.as_ref() else {
-            self.cancel();
+            self.leave();
             return Ok(false.into());
         };
         let moved = self
@@ -506,14 +527,14 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
             .as_ref()
             .is_some_and(|old| !old.matches(ctx));
         if moved {
-            self.cancel();
+            self.leave();
         }
         if k.vk == 20 {
             return Ok(false.into());
         }
         let wants = self.interested(ctx, k);
         if !wants && !k.leaves_text_alone() && self.state.origin.borrow().is_some() {
-            self.cancel()
+            self.leave()
         }
         Ok(wants.into())
     }
@@ -540,7 +561,7 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
             .as_ref()
             .is_some_and(|old| !old.matches(ctx));
         if moved {
-            self.cancel();
+            self.leave();
             return Ok(false.into());
         }
         if !self.interested(ctx, k) {
@@ -642,18 +663,18 @@ impl ITfThreadMgrEventSink_Impl for Tip_Impl {
         Ok(())
     }
     fn OnSetFocus(&self, current: Ref<ITfDocumentMgr>, _: Ref<ITfDocumentMgr>) -> Result<()> {
-        self.cancel();
+        self.leave();
         if current.as_ref().is_some() && !self.state.secure.get() {
             self.state.refresh();
         }
         Ok(())
     }
     fn OnPushContext(&self, _: Ref<ITfContext>) -> Result<()> {
-        self.cancel();
+        self.leave();
         Ok(())
     }
     fn OnPopContext(&self, _: Ref<ITfContext>) -> Result<()> {
-        self.cancel();
+        self.leave();
         Ok(())
     }
 }

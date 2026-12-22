@@ -1,5 +1,6 @@
 use super::*;
 mod language;
+mod leaving;
 
 #[derive(Default)]
 struct Document {
@@ -551,7 +552,7 @@ fn real_tsf_composition_in_middle_of_existing_text() -> Result<()> {
         let owner = ctx.cast::<ITfContextOwnerCompositionServices>()?;
         owner.TerminateComposition(None).expect("終止待清除的組字");
         assert!(pending.ended.get());
-        pending.cancel(client);
+        pending.close(client, None);
         assert_eq!(String::from_utf16_lossy(&doc.text.borrow()), "前中A国後");
         doc.scope.set(None);
         doc.selection.set(TS_SELECTION_ACP {
@@ -579,6 +580,7 @@ fn real_tsf_composition_in_middle_of_existing_text() -> Result<()> {
         });
         assert!(step("ㄊ", 1, 1, None).is_err());
         check("前@中A国後", 1, 3);
+        leaving::check_leaving(&ctx, client, &doc)?;
         manager.Pop(TF_POPF_ALL)?;
         tm.Deactivate()?;
     }

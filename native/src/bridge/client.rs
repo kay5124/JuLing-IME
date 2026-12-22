@@ -253,6 +253,17 @@ impl Runtime {
         }
     }
 
+    /// 選字或預測清單開著時，第一次 Enter 只會採用反白項目。
+    pub fn confirm_sentence(&mut self) -> Option<String> {
+        for _ in 0..2 {
+            self.preedit()?;
+            if let Some(text) = self.press(13, false, false).ok()? {
+                return Some(text);
+            }
+        }
+        None
+    }
+
     pub fn clear(&mut self) {
         self.local.clear();
         if self.remote.is_some() && (self.active() || self.flashing) {
