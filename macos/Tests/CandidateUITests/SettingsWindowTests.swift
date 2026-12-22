@@ -221,6 +221,11 @@ final class SettingsWindowTests: XCTestCase {
                 await model.update.check()
                 Task { await model.update.installDownloadedUpdate() }
             }),
+            ("about-relaunch-failed-min", .about, SettingsWindowController.minimumSize, { model in
+                await model.update.check()
+                model.update.onInstalled = { throw JuLingBackendError("無法重新啟動新版句翎設定") }
+                await model.update.installDownloadedUpdate()
+            }),
         ]
         let appearances: [(String, NSAppearance.Name, Bool)] = [
             ("light", .aqua, false), ("dark", .darkAqua, false),
