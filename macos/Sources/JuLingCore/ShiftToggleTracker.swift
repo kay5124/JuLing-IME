@@ -25,7 +25,7 @@ public struct ShiftToggleTracker {
         if let previous = lastCapsLock {
             return previous != current
         }
-        return key == 57 || current
+        return current
     }
 
     public mutating func flagsChanged(_ key: CGKeyCode, _ flags: NSEvent.ModifierFlags) -> Bool {

@@ -74,6 +74,8 @@
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>TICapsLockLanguageSwitchCapable</key>
+    <true/>
     <key>TISInputSourceID</key>
     <string>com.juling.inputmethod.JuLing</string>
     <key>TISIntendedLanguage</key>

@@ -110,7 +110,7 @@ guard renamex_np(source.path, target.path, flags) == 0 else {
 // 替換完成後再終止一次（含被 RENAME_SWAP 換至暫存路徑的舊版 vnode），
 // 避免 imklaunchagent 在替換空檔重生舊版執行檔導致版本不一致。
 if action == "install" { stopInputMethod(extraExecutable: swappedOldExecutable) }
-func terminateExactExecutables(_ paths: Set<String>) {
+func terminateExactExecutables(_ paths: Set<String>, forceKillPaths: Set<String> = []) {
     let count = proc_listallpids(nil, 0)
     guard count > 0 else { return }
     var pids = [pid_t](repeating: 0, count: Int(count) + 128)
@@ -119,7 +119,7 @@ func terminateExactExecutables(_ paths: Set<String>) {
     guard total > 0, total < pids.count else { return }
     for pid in pids.prefix(Int(total)) where pid > 1 {
         if let path = processPath(pid), paths.contains(path) {
-            _ = kill(pid, SIGTERM)
+            _ = kill(pid, forceKillPaths.contains(path) ? SIGKILL : SIGTERM)
         }
     }
 }
@@ -129,11 +129,18 @@ func refreshSystemInputMethodCaches() {
     let len = confstr(_CS_DARWIN_USER_CACHE_DIR, &buf, buf.count)
     if len > 0 {
         let cacheRoot = URL(fileURLWithPath: String(cString: buf), isDirectory: true)
-        let dirs = [
-            cacheRoot,
-            cacheRoot.appendingPathComponent("com.apple.Keyboard-Settings.extension", isDirectory: true),
-            cacheRoot.appendingPathComponent("com.apple.TextInputMenuAgent", isDirectory: true),
-        ]
+        var dirs = [cacheRoot]
+        if let children = try? fm.contentsOfDirectory(
+            at: cacheRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for child in children {
+                if (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    dirs.append(child)
+                }
+            }
+        }
         for dir in dirs {
             guard let items = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
             for name in items where name.hasPrefix("com.apple.IntlDataCache") {
@@ -141,21 +148,31 @@ func refreshSystemInputMethodCaches() {
             }
         }
     }
-    terminateExactExecutables([
-        "/System/Library/ExtensionKit/Extensions/KeyboardSettings.appex/Contents/MacOS/KeyboardSettings",
+    let switcherCache = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/com.apple.tiswitcher.cache")
+    try? fm.removeItem(at: switcherCache)
+    let switcherExe = "/System/Library/CoreServices/TextInputSwitcher.app/Contents/MacOS/TextInputSwitcher"
+    var targets: Set<String> = [
         "/System/Library/CoreServices/TextInputMenuAgent.app/Contents/MacOS/TextInputMenuAgent",
-    ])
+        switcherExe,
+    ]
+    // 系統設定開著時不可終止 KeyboardSettings，否則系統設定畫面會跳「Extension process 鍵盤 exited」
+    if NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").isEmpty {
+        targets.insert("/System/Library/ExtensionKit/Extensions/KeyboardSettings.appex/Contents/MacOS/KeyboardSettings")
+    }
+    terminateExactExecutables(targets, forceKillPaths: [switcherExe])
 }
 
 if action == "install", ProcessInfo.processInfo.environment["JULING_SKIP_REGISTER"] != "1" {
     refreshSystemInputMethodCaches()
     let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
     if fm.isExecutableFile(atPath: lsregister) {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: lsregister)
-        task.arguments = ["-f", target.path]
-        try? task.run()
-        task.waitUntilExit()
+        for (flag, path) in [("-u", source.path), ("-f", target.path)] {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: lsregister)
+            task.arguments = [flag, path]
+            try? task.run()
+            task.waitUntilExit()
+        }
     }
     _ = NSApplication.shared
     let status = TISRegisterInputSource(target as CFURL)

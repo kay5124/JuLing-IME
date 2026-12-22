@@ -46,6 +46,7 @@ macos = Path(sys.argv[1]).resolve()
 info = plistlib.loads((macos / "Resources/Info.plist").read_bytes())
 assert not info.get("LSBackgroundOnly"), "Info.plist 禁止使用 LSBackgroundOnly，請改用 LSUIElement"
 assert info.get("LSUIElement") is True, "Info.plist 必須設定 LSUIElement=true"
+assert info.get("TICapsLockLanguageSwitchCapable") is True, "Info.plist 必須設定 TICapsLockLanguageSwitchCapable=true，否則無法用 Caps Lock 切換輸入法"
 assert info.get("TISInputSourceID"), "Info.plist 頂層必須設定 TISInputSourceID"
 modes = info.get("ComponentInputModeDict", {}).get("tsInputModeListKey", {})
 assert modes, "Info.plist 缺少 tsInputModeListKey"
@@ -59,6 +60,10 @@ for swift_file in (macos / "Scripts").glob("*.swift"):
         assert "NSApplication.shared" in text, f"{swift_file.name} 呼叫 Carbon TIS API 前必須初始化 NSApplication.shared"
 replace_src = (macos / "Scripts/replace.swift").read_text(encoding="utf-8")
 assert "com.apple.IntlDataCache" in replace_src, "replace.swift 安裝時必須刷新使用者 IntlDataCache 避免系統設定不顯示新輸入法"
+assert "contentsOfDirectory(\n            at: cacheRoot" in replace_src, "replace.swift 必須清除所有沙盒 App 子目錄的 IntlDataCache，否則文字編輯等 App 看不到新輸入法"
+assert "com.apple.systempreferences" in replace_src, "replace.swift 必須確認系統設定未開啟才重啟 KeyboardSettings，避免跳出擴充套件錯誤"
+assert "TextInputSwitcher" in replace_src, "replace.swift 安裝時必須重啟 TextInputSwitcher 讓 Caps Lock 切換設定生效"
+assert "TISDisableInputSource" not in replace_src, "replace.swift 不可停用父容器 Keyboard Input Method，否則沙盒 App 會隱藏此輸入法"
 assert "runningApplications(withBundleIdentifier:" in replace_src, "replace.swift 必須透過 NSRunningApplication 補抓已 unlink 的舊版 IMK 行程"
 macos_wf = (macos.parent / ".github/workflows/macos.yml").read_text(encoding="utf-8")
 assert ("lipo " + "-verify_arch") not in macos_wf, "macos.yml 的 lipo 必須把輸入檔放在 -verify_arch 前面"

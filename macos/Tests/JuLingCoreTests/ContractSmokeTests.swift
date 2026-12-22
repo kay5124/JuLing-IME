@@ -23,4 +23,21 @@ final class ContractSmokeTests: XCTestCase {
         let expected = try XCTUnwrap(obj["version"] as? String)
         XCTAssertEqual(JuLingEngineClient.version, expected)
     }
+
+    func testInfoPlistSupportsCapsLockLanguageSwitching() throws {
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let plistURL = repo.appendingPathComponent("macos/Resources/Info.plist")
+        let data = try Data(contentsOf: plistURL)
+        let plist = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        )
+        XCTAssertEqual(plist["LSUIElement"] as? Bool, true)
+        XCTAssertNil(plist["LSBackgroundOnly"])
+        XCTAssertEqual(plist["TICapsLockLanguageSwitchCapable"] as? Bool, true)
+        XCTAssertEqual(plist["TISInputSourceID"] as? String, "com.juling.inputmethod.JuLing")
+    }
 }
