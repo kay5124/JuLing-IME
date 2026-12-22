@@ -1,0 +1,85 @@
+#!/bin/bash
+set -euo pipefail
+scripts=$(cd "$(dirname "$0")" && pwd -P)
+root=$(cd "$scripts/../.." && pwd -P)
+configuration=release
+arch=$(uname -m)
+identity=${JULING_SIGN_IDENTITY:-}
+output="$root/dist/JuLing.app"
+while (($#)); do
+    case "$1" in
+        --configuration) configuration=${2:?請指定組態} ;;
+        --arch) arch=${2:?請指定架構} ;;
+        --sign-identity) identity=${2:?請指定簽章身分} ;;
+        --output) output=${2:?請指定輸出路徑} ;;
+        *) echo "未知參數 $1" >&2; exit 2 ;;
+    esac
+    shift 2
+done
+case "$arch" in
+    arm64|x86_64) architectures=("$arch") ;;
+    universal) architectures=(arm64 x86_64) ;;
+    *) echo '請指定 arm64、x86_64 或 universal' >&2; exit 2 ;;
+esac
+case "$configuration" in
+    release) profile=release ;;
+    debug) profile=dev ;;
+    *) echo '請指定 release 或 debug' >&2; exit 2 ;;
+esac
+export JULING_ROOT="${JULING_ROOT:-$root}"
+if [[ ! -f "$JULING_ROOT/vendor/McBopomofoWeb/src/McBopomofo/WebData.ts" ]]; then
+    echo '缺少詞庫，請執行 git submodule update --init --recursive' >&2
+    exit 1
+fi
+version=$(plutil -extract version raw "$root/package.json")
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$output" == *.app ]] || exit 2
+mkdir -p "$(dirname "$output")"
+output="$(cd "$(dirname "$output")" && pwd -P)/$(basename "$output")"
+work=$(mktemp -d "$(dirname "$output")/.juling-build.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+app="$work/JuLing.app"
+resources="$app/Contents/Resources"
+bin="$app/Contents/MacOS"
+mkdir -p "$bin" "$resources"
+export MACOSX_DEPLOYMENT_TARGET=13.0
+libraries=()
+for cpu in "${architectures[@]}"; do
+    target="${cpu/arm64/aarch64}-apple-darwin"
+    cargo build --locked --manifest-path "$root/native/ffi/Cargo.toml" --profile "$profile" \
+        --target "$target" --target-dir "$root/native/target"
+    libraries+=("$root/native/target/$target/$configuration/libjuling_ffi.a")
+done
+export JULING_FFI_LIB_DIR="$work"
+lipo -create "${libraries[@]}" -output "$work/libjuling_ffi.a"
+binaries=()
+helpers=()
+for cpu in "${architectures[@]}"; do
+    args=(--package-path "$root/macos" --configuration "$configuration" --arch "$cpu")
+    swift build "${args[@]}" --product JuLing
+    path=$(swift build "${args[@]}" --show-bin-path)
+    binaries+=("$path/JuLing")
+    swiftc -target "$cpu-apple-macosx13.0" "$scripts/replace.swift" -o "$work/helper-$cpu"
+    helpers+=("$work/helper-$cpu")
+done
+lipo -create "${binaries[@]}" -output "$bin/JuLing"
+lipo -create "${helpers[@]}" -output "$bin/JuLingInstall"
+swift "$scripts/generate-icons.swift" "$work"
+iconutil -c icns "$work/AppIcon.iconset" -o "$resources/AppIcon.icns"
+cp "$work"/menu-*.tiff "$root/native/engine/LICENSE-McBopomofo.txt" "$resources/"
+cp -R "$root"/macos/Resources/*.lproj "$resources/"
+plist="$app/Contents/Info.plist"
+cp "$root/macos/Resources/Info.plist" "$plist"
+for key in CFBundleShortVersionString CFBundleVersion; do
+    plutil -replace "$key" -string "$version" "$plist"
+done
+if [[ -z "$identity" ]]; then
+    identity=$(security find-identity -v -p codesigning | awk '/"Apple Development:/ && !found {print $2; found=1}')
+fi
+if [[ -z "$identity" || "$identity" == ad-hoc ]]; then identity=-; fi
+sign=(--force --sign "$identity")
+if [[ "$identity" != - ]]; then sign+=(--options runtime --timestamp); fi
+codesign "${sign[@]}" "$bin/JuLingInstall"
+codesign "${sign[@]}" --deep "$app"
+codesign --verify --deep --strict "$app"
+(cd "$work" && swift "$scripts/replace.swift" build "$output")
+echo "已建置句翎注音 ${version}（${arch}）於 $output"

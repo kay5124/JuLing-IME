@@ -1,0 +1,41 @@
+name: Publish signed macOS release
+on:
+  workflow_dispatch:
+    inputs:
+      ci_run:
+        required: true
+        type: string
+      commit:
+        required: true
+        type: string
+      digest:
+        required: true
+        type: string
+      signature:
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: juling-windows-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'kay5124/JuLing-IME' && github.ref == 'refs/heads/master' && github.sha == inputs.commit
+    environment: juling-release
+    runs-on: macos-15
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: 核對核准的磁碟映像與簽章後發佈
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ inputs.ci_run }}
+          APPROVED_COMMIT: ${{ inputs.commit }}
+          APPROVED_HASH: ${{ inputs.digest }}
+          APPROVED_SIGNATURE: ${{ inputs.signature }}
+        run: bash macos/Scripts/publish.sh

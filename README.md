@@ -4,11 +4,50 @@
 
 用熟悉的台灣注音打繁體或簡體，在同一個輸入框搜尋並填入常用回覆。
 
-[下載 Windows 安裝程式](https://github.com/kay5124/JuLing-IME/releases/latest/download/JuLing-IME-Setup.exe) · [版本與檔案校驗](https://github.com/kay5124/JuLing-IME/releases) · [回報問題](https://github.com/kay5124/JuLing-IME/issues)
+[下載 Windows 安裝程式](https://github.com/kay5124/JuLing-IME/releases/latest/download/JuLing-IME-Setup.exe) · [macOS 原生版](#macos-原生版) · [版本與檔案校驗](https://github.com/kay5124/JuLing-IME/releases) · [回報問題](https://github.com/kay5124/JuLing-IME/issues)
 
-這是以 [McBopomofoWeb](https://github.com/openvanilla/McBopomofoWeb) 詞庫為基礎的非官方 Windows 專案。原生版以 Rust 實作注音引擎和 Windows 文字服務，不需要另外安裝 PIME、Node.js 或 Rust。打字、轉換和話術搜尋都能離線使用，登入時的更新檢查會連線至 GitHub。
+這是以 [McBopomofoWeb](https://github.com/openvanilla/McBopomofoWeb) 詞庫為基礎的非官方專案。Windows 文字服務和 macOS InputMethodKit 共用 Rust 注音引擎。安裝原生版不需要另外安裝 PIME、Node.js 或 Rust。打字、轉換和話術搜尋都能離線使用，更新檢查會連線至 GitHub。
 
-## 開始使用
+## macOS 原生版
+
+支援 macOS 13 以上的 Apple Silicon 與 Intel Mac。
+
+1. 到 [Releases](https://github.com/kay5124/JuLing-IME/releases) 找有 **JuLing-IME-macOS.dmg** 的版本。下載後執行 `shasum -a 256 ~/Downloads/JuLing-IME-macOS.dmg`，與發版頁上該檔案的 SHA-256 比對。雜湊不符請勿安裝。
+2. 若是更新，先儲存話術、關閉句翎設定並切換至其他輸入法。打開 DMG，雙擊「安裝句翎注音.command」，將程式安裝到目前帳號的 `~/Library/Input Methods/JuLing.app`。若系統阻擋未公證的版本，可依下方步驟從原始碼建置。
+3. 開啟「系統設定 → 鍵盤 → 文字輸入 → 編輯」，按「＋」搜尋並加入「句翎注音」。英文介面請找「JuLing Zhuyin」。
+4. 從選單列選取句翎，再打開「文字編輯」試打。首次安裝未出現時，請重開應用程式或登出再登入。安裝完即可退出磁碟映像。
+
+| 操作 | macOS 快捷鍵 |
+| --- | --- |
+| 切換中英文，組字時切換混打片段 | 單按左右任一側的 `Shift` 再放開 |
+| 繁體／簡體輸出 | `Control + Shift + G` |
+| 半形／全形標點 | `Shift + 空白鍵` |
+| 選字、接受預測 | `↓` 後按數字選字，`Tab` 或 `↑` 進入預測清單 |
+| 搜尋話術 | `Control + ;` 或未組字時輸入 `;;` |
+| 編輯話術庫 | `Control + Shift + ;` |
+
+**備份與解除安裝**　個人話術、選字記憶與設定存於 `~/Library/Application Support/JuLingIME/`。先切至其他輸入法，在「文字輸入」移除句翎。從專案根目錄執行 `bash macos/Scripts/uninstall.sh`，或登出再登入後將 `~/Library/Input Methods/JuLing.app` 移至垃圾桶。兩種方式都會保留個人資料。
+
+### 在 Mac 從原始碼建置
+
+準備 Git、含 Swift 5.10 以上的 Xcode 命令列工具與穩定版 Rust。建置預設使用本機架構和可用的 Apple Development 憑證，沒有憑證時使用 ad-hoc 簽章。
+
+```bash
+git clone --recurse-submodules https://github.com/kay5124/JuLing-IME.git
+cd JuLing-IME
+bash macos/Scripts/build.sh
+bash macos/Scripts/install.sh
+```
+
+建置結果為 `dist/JuLing.app`。可用 `--configuration debug`、`--arch arm64|x86_64|universal`、`--output 路徑.app` 或 `--sign-identity ad-hoc`。需要通用版時，先執行 `rustup target add aarch64-apple-darwin x86_64-apple-darwin`，再執行 `bash macos/Scripts/build.sh --arch universal`。執行 `bash macos/Scripts/package-dmg.sh` 產生 DMG 與同名 `.sha256`。本機若要簽署及公證，建置和打包前都要設定 `JULING_SIGN_IDENTITY` 為 Developer ID Application 身分，打包時另指定 `JULING_NOTARY_PROFILE` 為鑰匙圈內的公證設定名稱。
+
+### macOS 維護者發版
+
+1. 兩個平台共用版本時，先發佈同一提交的 Windows 版。從 `master` 最新提交成功的 [macOS CI](https://github.com/kay5124/JuLing-IME/actions/workflows/macos.yml) 下載該次產物到乾淨的 `dist/`。執行 `(cd dist && shasum -a 256 -c JuLing-IME-macOS.dmg.sha256)` 核對。
+2. 取得授權後在本機執行 `bash macos/Scripts/sign-release.sh --key /安全路徑/私鑰.pem`，再用 `bash macos/Scripts/sign-release.sh --verify-only` 驗證。需有對應 `native/updater/public-key.hex` 的 P-256 PEM 私鑰。切勿將私鑰提交或上傳。若只有不可匯出的 Windows CNG 金鑰，這個步驟無法使用該金鑰。
+3. 在 [macOS 發版工作](https://github.com/kay5124/JuLing-IME/actions/workflows/release-macos.yml) 填入 CI 執行編號 `ci_run`、完整提交 SHA `commit` 及上一步輸出的 `digest`、`signature`。經 `juling-release` 核准後，工作會重新下載並驗證原產物、附加 DMG 與 64 位元組的 `.sig`，再核對遠端雜湊。若尚無版本標籤，會先建草稿，核對後再發佈。CI 的 ad-hoc 簽章與更新驗簽均不等同 Apple 公證。
+
+## Windows 開始使用
 
 1. 使用 Windows 10 或 11 的 x64 電腦，確認「設定 → 時間與語言」已加入「中文（繁體，台灣）」。
 2. 從 [Releases](https://github.com/kay5124/JuLing-IME/releases) 下載 **JuLing-IME-Setup.exe**。執行安裝程式，在 Windows 提示時授予系統管理員權限。安裝程式會一併註冊供 64 位元與 32 位元程式載入的元件。

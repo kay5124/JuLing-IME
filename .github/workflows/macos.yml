@@ -1,0 +1,54 @@
+name: macOS CI
+on:
+  push:
+    branches: ['**']
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: macos-CI-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      JULING_SIGN_IDENTITY: '-'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: 準備兩種處理器的 Rust 工具鏈
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --target aarch64-apple-darwin,x86_64-apple-darwin
+          rustup default stable
+          swift --version
+      - name: 檢查 Rust 格式、引擎及 FFI
+        run: |
+          cargo fmt --manifest-path native/Cargo.toml --all -- --check
+          cargo clippy --locked --manifest-path native/ffi/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path native/engine/Cargo.toml
+          cargo test --locked --manifest-path native/ffi/Cargo.toml
+          cargo build --locked --manifest-path native/ffi/Cargo.toml
+      - name: 測試 Swift 並建置通用版
+        run: |
+          swift test --package-path macos
+          bash macos/Scripts/build.sh --arch universal
+          lipo -verify_arch arm64 x86_64 dist/JuLing.app/Contents/MacOS/JuLing
+          swift macos/Scripts/test-signature.swift
+      - name: 隔離安裝、更新、移除與打包
+        run: |
+          bash macos/Scripts/test-install.sh
+          bash macos/Scripts/package-dmg.sh
+          cd dist
+          shasum -a 256 -c JuLing-IME-macOS.dmg.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: JuLing-macOS-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            dist/JuLing-IME-macOS.dmg
+            dist/JuLing-IME-macOS.dmg.sha256
+          if-no-files-found: error
+          retention-days: 7
