@@ -58,6 +58,7 @@ enum LeavingAction: Equatable {
     case duplicate
     case check(Set<Int>)
     case closeWindow
+    case installUpdate
 }
 
 enum LibraryPrompt: Equatable {
@@ -96,6 +97,8 @@ final class LibraryViewModel: ObservableObject {
 
     /// 使用者同意關閉後才呼叫。
     var onCloseConfirmed: (() -> Void)?
+    /// 使用者處理完未存話術後回到關於頁續裝更新。
+    var onInstallUpdateConfirmed: (() -> Void)?
 
     private let backend: any SettingsBackendProtocol
     private let dialogs: any FileDialogs
@@ -218,12 +221,20 @@ final class LibraryViewModel: ObservableObject {
             checked = indices
         case .closeWindow:
             onCloseConfirmed?()
+        case .installUpdate:
+            onInstallUpdateConfirmed?()
         }
     }
 
     /// 可以直接關閉時回傳 `true`；否則先問使用者。
     func canCloseNow() -> Bool {
         if isDirty { prompt = .unsaved(.closeWindow) }
+        return !isDirty
+    }
+
+    /// 安裝更新前確認未儲存的話術；確認後回到更新頁續裝，不關視窗。
+    func canInstallUpdateNow() -> Bool {
+        if isDirty { prompt = .unsaved(.installUpdate) }
         return !isDirty
     }
 

@@ -108,12 +108,35 @@ final class LauncherApp {
         return nil
     }
 
+    private func bundleVersion(_ app: URL) -> String? {
+        let plist = app.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plist),
+              let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            return nil
+        }
+        return info["CFBundleShortVersionString"] as? String
+    }
+
+    private func needsBundleReplace(source: URL, target: URL, binaryRelativePath: String) -> Bool {
+        guard fm.fileExists(atPath: target.path) else { return true }
+        if let installedVersion = bundleVersion(target), let sourceVersion = bundleVersion(source),
+           installedVersion != sourceVersion {
+            return sourceVersion.compare(installedVersion, options: .numeric) == .orderedDescending
+        }
+        let installedBin = target.appendingPathComponent(binaryRelativePath)
+        let sourceBin = source.appendingPathComponent(binaryRelativePath)
+        let installedDate = (try? fm.attributesOfItem(atPath: installedBin.path)[.modificationDate] as? Date) ?? .distantPast
+        let sourceDate = (try? fm.attributesOfItem(atPath: sourceBin.path)[.modificationDate] as? Date) ?? .distantPast
+        return sourceDate > installedDate
+    }
+
     private func installLauncherIfNeeded() {
         let source = Bundle.main.bundleURL
         let original = originalPath(source) ?? source
         let installed = applications.contains { $0.standardizedFileURL.path == original.deletingLastPathComponent().path }
         guard !installed || source.path.contains("/AppTranslocation/") || source.path.hasPrefix("/Volumes/"),
-              let target = launcherTarget() else { return }
+              let target = launcherTarget(),
+              needsBundleReplace(source: source, target: target, binaryRelativePath: "Contents/MacOS/JuLingLauncher") else { return }
         let temp = target.deletingLastPathComponent().appendingPathComponent(".juling-launcher-\(UUID().uuidString)")
         guard mkdir(temp.path, 0o700) == 0 else { return }
         defer { try? fm.removeItem(at: temp) }
@@ -130,17 +153,7 @@ final class LauncherApp {
     }
 
     private func needsInstall(embedded: URL) -> Bool {
-        guard fm.fileExists(atPath: installedIME.path) else { return true }
-        let installedVersion = Bundle(url: installedIME)?.infoDictionary?["CFBundleShortVersionString"] as? String
-        let embeddedVersion = Bundle(url: embedded)?.infoDictionary?["CFBundleShortVersionString"] as? String
-        if let installedVersion, let embeddedVersion, installedVersion != embeddedVersion {
-            return embeddedVersion.compare(installedVersion, options: .numeric) == .orderedDescending
-        }
-        let installedBin = installedIME.appendingPathComponent("Contents/MacOS/JuLing")
-        let embeddedBin = embedded.appendingPathComponent("Contents/MacOS/JuLing")
-        let installedDate = (try? fm.attributesOfItem(atPath: installedBin.path)[.modificationDate] as? Date) ?? .distantPast
-        let embeddedDate = (try? fm.attributesOfItem(atPath: embeddedBin.path)[.modificationDate] as? Date) ?? .distantPast
-        return embeddedDate > installedDate
+        needsBundleReplace(source: embedded, target: installedIME, binaryRelativePath: "Contents/MacOS/JuLing")
     }
 
     private func installFromEmbedded(_ embedded: URL) -> Bool {

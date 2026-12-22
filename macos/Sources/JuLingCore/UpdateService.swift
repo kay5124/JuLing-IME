@@ -159,6 +159,11 @@ final class UpdateService {
     func verifyAndInstallUpdate(at url: URL) throws {
         guard let update = lock.withLock({ verified[url] }) else { throw JuLingBackendError("未驗證的更新檔") }
         let receipt = try installer.begin()
+        defer {
+            if receipt.preserve {
+                lock.withLock { verified[url] = nil }
+            }
+        }
         try store.reopen(url, size: update.size, verify: { try verify($0, update) }) { file, checkPath in
             try installer.install(file, version: String(update.tag.dropFirst()), pending: receipt, checkPath: checkPath)
             if (try? checkPath()) != nil { _ = unlink(file.path) }
@@ -172,6 +177,7 @@ final class UpdateService {
     func relaunchInstalledApp(tab: JuLingSettingsTab) throws {
         try lock.withLock {
             guard let pending else { throw JuLingBackendError("尚未安裝更新") }
+            defer { pending.releaseLock() }
             try installer.relaunch(tab: tab, pending: pending)
             self.pending = nil
         }

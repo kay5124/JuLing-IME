@@ -146,6 +146,8 @@ final class SettingsWindowTests: XCTestCase {
             controller.model.tab = .library
             XCTAssertEqual(controller.model.tab, .about)
             XCTAssertFalse(controller.confirmClose())
+            XCTAssertFalse(controller.window?.isVisible == true)
+            XCTAssertEqual(delegate.applicationShouldTerminate(NSApp), .terminateCancel)
         }
 
         await controller.model.update.installDownloadedUpdate()

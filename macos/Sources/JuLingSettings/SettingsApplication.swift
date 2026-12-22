@@ -134,6 +134,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if isRelaunchingAfterUpdate { return .terminateNow }
+        if controller.model.update.isInstalling { return .terminateCancel }
         guard controller.window?.isVisible == true else { return .terminateNow }
         return controller.confirmClose() ? .terminateNow : .terminateCancel
     }

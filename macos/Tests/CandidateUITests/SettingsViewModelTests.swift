@@ -568,7 +568,17 @@ final class SystemViewModelTests: XCTestCase {
         XCTAssertEqual(model.state, before)
         XCTAssertEqual(backend.calls, [])
         XCTAssertEqual(controller.model.tab, .library)
-        XCTAssertEqual(controller.model.library.prompt, .unsaved(.closeWindow))
+        XCTAssertEqual(controller.model.library.prompt, .unsaved(.installUpdate))
+
+        var installed = false
+        model.onInstalled = { installed = true }
+        controller.model.library.discardThenContinue(.installUpdate)
+        XCTAssertEqual(controller.model.tab, .about)
+        for _ in 0..<20 where !installed {
+            await Task.yield()
+        }
+        XCTAssertTrue(installed)
+        XCTAssertEqual(backend.calls, ["install JuLing-IME-macOS.dmg"])
     }
 
     func testInstallRunsInOrderAndCannotBeRepeated() async {

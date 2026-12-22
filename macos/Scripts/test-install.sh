@@ -105,6 +105,8 @@ assert "com.apple.systempreferences" in replace_src, "replace.swift 必須確認
 assert "TextInputSwitcher" in replace_src, "replace.swift 安裝時必須重啟 TextInputSwitcher 讓 Caps Lock 切換設定生效"
 assert "TISDisableInputSource" not in replace_src, "replace.swift 不可停用父容器 Keyboard Input Method，否則沙盒 App 會隱藏此輸入法"
 assert "runningApplications(withBundleIdentifier:" in replace_src, "replace.swift 必須透過 NSRunningApplication 補抓已 unlink 的舊版 IMK 行程"
+launcher_src = (macos / "Scripts/launcher.swift").read_text(encoding="utf-8")
+assert "needsBundleReplace(" in launcher_src, "launcher.swift 複製自身至應用程式前必須比對版本，禁止將較新版本降版"
 macos_wf = (macos.parent / ".github/workflows/macos.yml").read_text(encoding="utf-8")
 assert ("lipo " + "-verify_arch") not in macos_wf, "macos.yml 的 lipo 必須把輸入檔放在 -verify_arch 前面"
 print("macOS IMK 靜態結構檢查通過")

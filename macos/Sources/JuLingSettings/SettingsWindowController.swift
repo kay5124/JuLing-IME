@@ -39,7 +39,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.center()
         window.delegate = self
         model.library.onCloseConfirmed = { [weak window] in window?.close() }
-        model.update.confirmBeforeInstall = { [weak self] in self?.confirmClose() ?? false }
+        model.library.onInstallUpdateConfirmed = { [weak self] in
+            guard let self else { return }
+            self.model.tab = .about
+            Task { await self.model.update.installDownloadedUpdate() }
+        }
+        model.update.confirmBeforeInstall = { [weak self] in self?.confirmBeforeInstall() ?? false }
     }
 
     @available(*, unavailable)
@@ -65,6 +70,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         // 安裝途中關掉行程，新版就不會重開。
         if model.update.isInstalling { return false }
         if model.library.canCloseNow() { return true }
+        model.tab = .library
+        return false
+    }
+
+    /// 開始安裝更新前先處理未儲存的話術；儲存或捨棄後切回關於頁續裝，不關閉視窗。
+    func confirmBeforeInstall() -> Bool {
+        if model.update.isInstalling { return false }
+        if model.library.canInstallUpdateNow() { return true }
         model.tab = .library
         return false
     }

@@ -5,7 +5,7 @@ import JuLingModels
 struct UpdateInstaller {
     final class Pending {
         let stage: URL
-        let lock: Int32
+        private var lock: Int32
         var preserve = false
 
         init(stage: URL, lock: Int32) {
@@ -13,9 +13,15 @@ struct UpdateInstaller {
             self.lock = lock
         }
 
+        func releaseLock() {
+            guard lock >= 0 else { return }
+            close(lock)
+            lock = -1
+        }
+
         deinit {
             if !preserve { try? FileManager.default.removeItem(at: stage) }
-            close(lock)
+            releaseLock()
         }
     }
 

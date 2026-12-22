@@ -127,6 +127,13 @@ final class UpdateServiceTests: XCTestCase {
         XCTAssertThrowsError(try updater.verifyAndInstallUpdate(at: file))
         XCTAssertThrowsError(try updater.relaunchInstalledApp(tab: .about))
         XCTAssertTrue(try fm.contentsOfDirectory(atPath: methods.path).contains { $0.hasPrefix(".juling-update-") })
+        // 重開失敗後應立即釋放安裝鎖，避免阻擋使用者手動開啟句翎注音。
+        let lockFd = open(methods.appendingPathComponent(".juling-install.lock").path, O_RDWR)
+        XCTAssertGreaterThanOrEqual(lockFd, 0)
+        if lockFd >= 0 {
+            XCTAssertEqual(flock(lockFd, LOCK_EX | LOCK_NB), 0)
+            close(lockFd)
+        }
         try updater.relaunchInstalledApp(tab: .about)
         XCTAssertEqual(launches, 2)
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: methods.path), [".juling-install.lock"])
