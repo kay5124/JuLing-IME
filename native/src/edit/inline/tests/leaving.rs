@@ -67,7 +67,7 @@ pub(super) unsafe fn check_leaving(ctx: &ITfContext, client: u32, doc: &Document
         try_leaving(&ZHONG, false, false, leave, "中")?;
         try_leaving(&choosing, false, false, leave, "中")?;
         try_leaving(&GUO, true, false, leave, "国")?;
-        try_leaving(&ZHONG[..2], false, false, leave, "ㄓㄨ")?;
+        try_leaving(&ZHONG[..2], false, false, leave, "朱")?;
         try_leaving(&ZHONG, false, true, leave, "")?;
     }
     std::fs::remove_dir_all(&dir).unwrap();
