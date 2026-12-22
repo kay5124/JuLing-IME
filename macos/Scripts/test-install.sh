@@ -109,6 +109,8 @@ launcher_src = (macos / "Scripts/launcher.swift").read_text(encoding="utf-8")
 assert "needsBundleReplace(" in launcher_src, "launcher.swift 複製自身至應用程式前必須比對版本，禁止將較新版本降版"
 macos_wf = (macos.parent / ".github/workflows/macos.yml").read_text(encoding="utf-8")
 assert ("lipo " + "-verify_arch") not in macos_wf, "macos.yml 的 lipo 必須把輸入檔放在 -verify_arch 前面"
+package_src = (macos / "Scripts/package-dmg.sh").read_text(encoding="utf-8")
+assert "ln -s /Applications" not in package_src, "DMG 雙擊即可安裝，禁止放 Applications 捷徑讓使用者誤以為要拖曳"
 print("macOS IMK 靜態結構檢查通過")
 PY
 echo '已驗證安裝、精確停止舊行程、保留同名程式、原地更新及卸載。'

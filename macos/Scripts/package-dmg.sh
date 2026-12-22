@@ -25,7 +25,6 @@ mkdir "$stage"
 if [[ -d "$launcher_app" && ! -L "$launcher_app" ]]; then
     ditto "$launcher_app" "$stage/句翎注音.app"
     codesign --verify --deep --strict "$stage/句翎注音.app"
-    ln -s /Applications "$stage/Applications"
 else
     ditto "$app" "$stage/JuLing.app"
     codesign --verify --deep --strict -R='identifier "com.juling.inputmethod.JuLing"' "$stage/JuLing.app"

@@ -42,6 +42,16 @@ bash macos/Scripts/install.sh
 
 建置結果為 `dist/JuLing.app`。可用 `--configuration debug`、`--arch arm64|x86_64|universal`、`--output 路徑.app` 或 `--sign-identity ad-hoc`。需要通用版時，先執行 `rustup target add aarch64-apple-darwin x86_64-apple-darwin`，再執行 `bash macos/Scripts/build.sh --arch universal`。執行 `bash macos/Scripts/package-dmg.sh` 產生 DMG 與同名 `.sha256`。本機若要簽署及公證，建置和打包前都要設定 `JULING_SIGN_IDENTITY` 為 Developer ID Application 身分，打包時另指定 `JULING_NOTARY_PROFILE` 為鑰匙圈內的公證設定名稱。
 
+### 雙平台本機發版
+
+不必等 GitHub Actions 排隊。版本提交與 `installer/notes/v主版.次版.修訂版.md` 先推上 `master`，取得發版授權後：
+
+1. Mac 執行 `bash macos/Scripts/release.sh prepare`。平行跑完測試與打包，全部通過才建立未公開的草稿。更新公鑰和上一版不同時會停止，避免現有使用者驗簽失敗。
+2. Windows 在同一提交的乾淨工作樹執行 `.\installer\build-release.ps1 -Commit <完整提交 SHA>`。測試、打包後把 EXE 傳到草稿，並印出 `windows-sha256`。
+3. Mac 執行 `bash macos/Scripts/release.sh publish <windows-sha256>`。核對雜湊，用 `~/.config/juling-ime/release-signing-key.pem`（可用 `JULING_RELEASE_KEY` 指定）簽署兩個平台，公開後再從下載網址驗簽一次。
+
+只想在 Mac 跑檢查與打包時用 `release.sh check`。下面兩節的 GitHub Actions 流程保留作備援。
+
 ### macOS 維護者發版
 
 1. 兩個平台共用版本時，先發佈同一提交的 Windows 版。從 `master` 最新提交成功的 [macOS CI](https://github.com/kay5124/JuLing-IME/actions/workflows/macos.yml) 下載該次產物到乾淨的 `dist/`。執行 `(cd dist && shasum -a 256 -c JuLing-IME-macOS.dmg.sha256)` 核對。
