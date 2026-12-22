@@ -202,6 +202,16 @@ public final class JuLingSettingsBackend: SettingsBackendProtocol {
     public func restartInputMethod() throws { try DiagnosticsService.restartInputMethod() }
     public func checkForUpdates() async -> UpdateCheckOutcome { await updates.check() }
 
+    public func installDownloadedUpdate(_ dmgURL: URL) async throws {
+        try await Task.detached(priority: .userInitiated) { [updates] in
+            try updates.verifyAndInstallUpdate(at: dmgURL)
+        }.value
+    }
+
+    public func relaunchInstalledApp(tab: JuLingSettingsTab) throws {
+        try updates.relaunchInstalledApp(tab: tab)
+    }
+
     public func openDownloadedUpdate(_ dmgURL: URL) {
         do { try updates.verifyAndOpenUpdate(at: dmgURL) }
         catch { DispatchQueue.main.async { NSAlert(error: error).runModal() } }

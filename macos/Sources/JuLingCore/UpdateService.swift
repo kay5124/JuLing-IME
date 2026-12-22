@@ -44,17 +44,21 @@ final class UpdateService {
     private let transport: (URL, Int) async throws -> DownloadResponse
     private let open: (URL) -> Bool
     private let store: UpdateStore
+    private let installer: UpdateInstaller
+    private var pending: UpdateInstaller.Pending?
     private let lock = NSLock()
     private var verified: [URL: VerifiedUpdate] = [:]
 
     init(current: String, key: Data = UpdateService.publicKey,
          caches: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches"),
+         installer: UpdateInstaller = UpdateInstaller(),
          transport: @escaping (URL, Int) async throws -> DownloadResponse = UpdateTransport.load,
          open: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
         self.current = current
         self.key = key
         self.transport = transport
         self.open = open
+        self.installer = installer
         store = UpdateStore(caches: caches)
     }
 
@@ -147,6 +151,29 @@ final class UpdateService {
 
     func verifyAndOpenUpdate(at url: URL) throws {
         guard let update = lock.withLock({ verified[url] }) else { throw JuLingBackendError("未驗證的更新檔") }
-        try store.reopen(url, size: update.size, verify: { try verify($0, update) }, openFile: open)
+        try store.reopen(url, size: update.size, verify: { try verify($0, update) }) { file, _ in
+            guard open(file) else { throw JuLingBackendError("無法開啟更新檔") }
+        }
+    }
+
+    func verifyAndInstallUpdate(at url: URL) throws {
+        guard let update = lock.withLock({ verified[url] }) else { throw JuLingBackendError("未驗證的更新檔") }
+        let receipt = try installer.begin()
+        try store.reopen(url, size: update.size, verify: { try verify($0, update) }) { file, checkPath in
+            try installer.install(file, version: String(update.tag.dropFirst()), pending: receipt, checkPath: checkPath)
+            if (try? checkPath()) != nil { _ = unlink(file.path) }
+        }
+        lock.withLock {
+            verified[url] = nil
+            pending = receipt
+        }
+    }
+
+    func relaunchInstalledApp(tab: JuLingSettingsTab) throws {
+        try lock.withLock {
+            guard let pending else { throw JuLingBackendError("尚未安裝更新") }
+            try installer.relaunch(tab: tab, pending: pending)
+            self.pending = nil
+        }
     }
 }

@@ -80,7 +80,8 @@ struct UpdateStore {
         }
     }
 
-    func reopen(_ url: URL, size: Int, verify: (Data) throws -> Void, openFile: (URL) -> Bool) throws {
+    func reopen(_ url: URL, size: Int, verify: (Data) throws -> Void,
+                openFile: (URL, () throws -> Void) throws -> Void) throws {
         guard url.isFileURL, url == directory.appendingPathComponent(url.lastPathComponent) else { throw unsafePath }
         try withDirectory(create: false) { dir in
             let fd = openat(dir, url.lastPathComponent, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
@@ -102,12 +103,15 @@ struct UpdateStore {
                 }
             }
             try verify(bytes)
-            var current = stat()
-            guard lstat(url.path, &current) == 0, current.st_dev == st.st_dev, current.st_ino == st.st_ino,
-                  current.st_mode == st.st_mode, current.st_size == st.st_size,
-                  current.st_ctimespec.tv_sec == st.st_ctimespec.tv_sec,
-                  current.st_ctimespec.tv_nsec == st.st_ctimespec.tv_nsec else { throw unsafePath }
-            guard openFile(url) else { throw JuLingBackendError("無法開啟更新檔") }
+            func checkPath() throws {
+                var current = stat()
+                guard lstat(url.path, &current) == 0, current.st_dev == st.st_dev, current.st_ino == st.st_ino,
+                      current.st_mode == st.st_mode, current.st_size == st.st_size, current.st_nlink == 1,
+                      current.st_ctimespec.tv_sec == st.st_ctimespec.tv_sec,
+                      current.st_ctimespec.tv_nsec == st.st_ctimespec.tv_nsec else { throw unsafePath }
+            }
+            try checkPath()
+            try openFile(url, checkPath)
         }
     }
 }
