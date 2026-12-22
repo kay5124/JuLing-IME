@@ -1,4 +1,4 @@
-use std::cmp::Ordering;
+use std::{borrow::Cow, cmp::Ordering};
 
 use crate::candidates::PAGE_SIZE;
 
@@ -47,9 +47,9 @@ const PREDICTIONS: Index = Index {
     data: include_bytes!(concat!(env!("OUT_DIR"), "/predictions.data")),
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Prediction {
-    pub text: &'static str,
+    pub text: Cow<'static, str>,
     pub replace: usize,
     pub append: &'static [[u8; 2]],
 }
@@ -69,7 +69,7 @@ fn continuations<'a>(text: &str, keys: &'a [[u8; 2]]) -> impl Iterator<Item = Pr
     built_in
         .chain(original)
         .map(move |(word, append)| Prediction {
-            text: word,
+            text: Cow::Borrowed(word),
             replace: keys.len(),
             append,
         })
@@ -115,6 +115,17 @@ pub fn remembered(keys: &[u8], word: &str) -> Option<&'static str> {
     matches_readings(text, sounds).then_some(text)
 }
 
+pub fn valid_memory_entry(keys: &[u8], word: &str) -> bool {
+    if remembered(keys, word).is_some() {
+        return true;
+    }
+    if keys.is_empty() || keys.len() > MAX_SPAN * 2 || !keys.len().is_multiple_of(2) {
+        return false;
+    }
+    let sounds = keys.as_chunks::<2>().0;
+    sounds.len() == word.chars().count() && matches_readings(word, sounds)
+}
+
 pub fn completed(text: &str, keys: &[[u8; 2]]) -> Vec<Prediction> {
     if keys.is_empty() || text.chars().count() != keys.len() {
         return Vec::new();
@@ -127,7 +138,7 @@ pub fn completed(text: &str, keys: &[[u8; 2]]) -> Vec<Prediction> {
                 && (keys.len() == 1 || matches_readings(word, keys))
         })
         .map(|(word, _)| Prediction {
-            text: word,
+            text: Cow::Borrowed(word),
             replace: keys.len(),
             append: &[],
         });
@@ -138,7 +149,7 @@ pub fn completed(text: &str, keys: &[[u8; 2]]) -> Vec<Prediction> {
     items.extend(direct.next());
     if keys.len() > 1 {
         for i in 0..homophones {
-            items.extend(continuations(items[i].text, keys).next());
+            items.extend(continuations(&items[i].text, keys).next());
         }
     }
     extend_distinct(&mut items, direct.chain(alternatives), PAGE_SIZE);
@@ -161,7 +172,7 @@ pub fn predict(prefix: &str, pending: &str) -> Vec<Prediction> {
         for (word, keys) in indexed_predictions(&key) {
             if !matches.iter().any(|item: &Prediction| item.text == word) {
                 matches.push(Prediction {
-                    text: word,
+                    text: Cow::Borrowed(word),
                     replace: 0,
                     append: keys,
                 });

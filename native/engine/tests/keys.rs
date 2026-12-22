@@ -253,6 +253,51 @@ fn memory_prefers_a_chosen_word_over_the_original_split() {
 }
 
 #[test]
+fn memory_learns_custom_compound_words_over_dictionary_entries() {
+    // 情境 1：手動依序選「句」與「翎」組成非詞典詞「句翎」，下次輸入直接優先出現「句翎」而非字典詞「巨靈」。
+    let dir = DataDir::new();
+    let mut a = dir.engine();
+    type_keys(&mut a, "rm4");
+    key(&mut a, DOWN);
+    select_popup_text(&mut a, "句");
+    type_keys(&mut a, "xu/6");
+    key(&mut a, DOWN);
+    select_popup_text(&mut a, "翎");
+    assert_eq!(key(&mut a, ENTER).as_deref(), Some("句翎"));
+
+    let mut b = dir.engine();
+    type_keys(&mut b, "rm4xu/6");
+    assert_eq!(b.view(), "句翎");
+    b.toggle_auto_select();
+    key(&mut b, DOWN);
+    assert!(b.inline_popup().starts_with("▶ 1. 句翎"));
+
+    // 情境 2：已有單字記憶「句」「翎」，拆開字典詞「巨靈」時只改第一字也應記成「句翎」。
+    let dir2 = DataDir::new();
+    let mut c = dir2.engine();
+    type_keys(&mut c, "rm4");
+    key(&mut c, DOWN);
+    select_popup_text(&mut c, "句");
+    assert_eq!(key(&mut c, ENTER).as_deref(), Some("句"));
+    type_keys(&mut c, "xu/6");
+    key(&mut c, DOWN);
+    select_popup_text(&mut c, "翎");
+    assert_eq!(key(&mut c, ENTER).as_deref(), Some("翎"));
+
+    let mut d = dir2.engine();
+    type_keys(&mut d, "rm4");
+    key(&mut d, DOWN);
+    select_popup_text(&mut d, "句");
+    type_keys(&mut d, "xu/6");
+    assert_eq!(d.view(), "句翎");
+    assert_eq!(key(&mut d, ENTER).as_deref(), Some("句翎"));
+
+    let mut e = dir2.engine();
+    type_keys(&mut e, "rm4xu/6");
+    assert_eq!(e.view(), "句翎");
+}
+
+#[test]
 fn memory_does_not_learn_a_word_interrupted_by_invalid_input() {
     let dir = DataDir::new();
     let mut a = dir.engine();

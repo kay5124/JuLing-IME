@@ -236,7 +236,7 @@ impl Engine {
                 }
                 if let Some(cursor) = self.prediction_cursor {
                     let index = number.unwrap_or(cursor);
-                    if let Some(&item) = self.available_predictions().get(index) {
+                    if let Some(item) = self.available_predictions().get(index).cloned() {
                         self.composition.adopt_prediction(item);
                         self.dismiss_predictions();
                     }
@@ -349,7 +349,7 @@ impl Engine {
         } else if self.notice.is_none() {
             for item in self.available_predictions() {
                 popup.push_str("\n⇥ ");
-                popup.push_str(item.text);
+                popup.push_str(&item.text);
             }
         }
         if popup.starts_with('\n') {
@@ -360,7 +360,9 @@ impl Engine {
     }
 
     fn append_predictions(&self, view: &mut String, cursor: usize) {
-        candidates::append_page(view, self.available_predictions(), cursor, |item| item.text);
+        candidates::append_page(view, self.available_predictions(), cursor, |item| {
+            item.text.clone()
+        });
     }
 
     pub fn simplified(&self) -> bool {

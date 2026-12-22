@@ -84,10 +84,10 @@ impl Candidates {
             let start = self.grid_start();
             let end = (start + GRID_SIZE).min(self.words.len());
             append_rows(out, &self.words[start..end], self.cursor - start, |word| {
-                word.text
+                word.text.clone()
             });
         } else {
-            append_page(out, &self.words, self.cursor, |word| word.text);
+            append_page(out, &self.words, self.cursor, |word| word.text.clone());
         }
     }
 }

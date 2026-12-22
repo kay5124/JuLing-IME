@@ -1,5 +1,6 @@
 use crate::storage;
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fs::{self, OpenOptions},
     io::{self, ErrorKind},
@@ -14,7 +15,7 @@ pub(crate) struct Memory {
     pub enabled: bool,
     pub generation: u64,
     entries: Vec<(String, String)>,
-    index: HashMap<Vec<u8>, &'static str>,
+    index: HashMap<Vec<u8>, Cow<'static, str>>,
 }
 
 pub(crate) struct Update {
@@ -115,15 +116,25 @@ impl Memory {
         if state.enabled {
             for (key, word) in &state.entries {
                 if let Some(text) = crate::dictionary::remembered(key.as_bytes(), word) {
-                    state.index.insert(key.as_bytes().to_vec(), text);
+                    state
+                        .index
+                        .insert(key.as_bytes().to_vec(), Cow::Borrowed(text));
+                } else if crate::dictionary::valid_memory_entry(key.as_bytes(), word) {
+                    state
+                        .index
+                        .insert(key.as_bytes().to_vec(), Cow::Owned(word.clone()));
                 }
             }
         }
         state
     }
 
-    pub fn get(&self, key: &[u8]) -> Option<&'static str> {
-        self.index.get(key).copied()
+    pub fn get(&self, key: &[u8]) -> Option<&str> {
+        self.index.get(key).map(Cow::as_ref)
+    }
+
+    pub fn get_cow(&self, key: &[u8]) -> Option<Cow<'static, str>> {
+        self.index.get(key).cloned()
     }
 
     pub fn has_choices(&self) -> bool {
@@ -141,7 +152,7 @@ impl Memory {
 
     pub fn learn(
         &mut self,
-        choices: impl Iterator<Item = (Vec<u8>, &'static str)>,
+        choices: impl Iterator<Item = (Vec<u8>, Cow<'static, str>)>,
     ) -> Option<Update> {
         if !self.enabled {
             return None;
@@ -153,14 +164,20 @@ impl Memory {
                 || word.chars().count() * 2 != key.len()
                 || word.chars().any(|c| c.is_ascii() || c.is_whitespace())
                 || !key.iter().all(u8::is_ascii_graphic)
-                || crate::dictionary::remembered(&key, word).is_none()
             {
                 continue;
             }
-            self.index.insert(key.clone(), word);
+            let stored = if let Some(text) = crate::dictionary::remembered(&key, &word) {
+                Cow::Borrowed(text)
+            } else if crate::dictionary::valid_memory_entry(&key, &word) {
+                Cow::Owned(word.into_owned())
+            } else {
+                continue;
+            };
+            self.index.insert(key.clone(), stored.clone());
             let key = String::from_utf8(key).ok()?;
-            self.remember(&key, word);
-            updates.push((key, word.to_owned()));
+            self.remember(&key, &stored);
+            updates.push((key, stored.into_owned()));
         }
         (!updates.is_empty()).then_some(Update {
             generation: self.generation,

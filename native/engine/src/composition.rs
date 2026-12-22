@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use crate::{
     bopomofo::Syllable,
@@ -13,7 +13,7 @@ const ASCII: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXY
 #[derive(Clone)]
 pub struct Word {
     span: Range<usize>,
-    pub text: &'static str,
+    pub text: Cow<'static, str>,
 }
 
 pub struct Candidates {
@@ -98,7 +98,7 @@ impl Composition {
             position,
             Word {
                 span: start..end,
-                text,
+                text: Cow::Borrowed(text),
             },
         );
         self.cursor = end;
@@ -118,17 +118,17 @@ impl Composition {
             let path = &path[first..];
             for (i, word) in path.iter().enumerate() {
                 let start = word.span.start;
-                let text: String = path[i..].iter().map(|word| word.text).collect();
+                let text: String = path[i..].iter().map(|word| word.text.as_ref()).collect();
                 let keys = &self.syllables[start..];
                 let mut items = dictionary::completed(&text, keys);
                 if !items.is_empty() && self.memory.has_choices() {
                     items.sort_by_cached_key(|item| {
                         let mut full = keys.as_flattened().to_vec();
                         full.extend_from_slice(item.append.as_flattened());
-                        self.memory.get(&full) != Some(item.text)
+                        self.memory.get(&full) != Some(item.text.as_ref())
                     });
                 }
-                if let Some(preferred) = self.memory.get(keys.as_flattened()) {
+                if let Some(preferred) = self.memory.get_cow(keys.as_flattened()) {
                     items.retain(|p| p.text != preferred);
                     items.insert(
                         0,
@@ -146,7 +146,7 @@ impl Composition {
                 if page.is_empty() && items.len() == candidates::PAGE_SIZE {
                     return items;
                 }
-                let prefix: String = path[..i].iter().map(|w| w.text).collect();
+                let prefix: String = path[..i].iter().map(|w| w.text.as_ref()).collect();
                 let filling = !page.is_empty();
                 for item in items {
                     if filling && keys.len() == 1 && item.append.is_empty() {
@@ -167,7 +167,7 @@ impl Composition {
             if self.syllables[word.span.start] == LITERAL || prefix.chars().count() >= 5 {
                 break;
             }
-            prefix.insert_str(0, word.text);
+            prefix.insert_str(0, &word.text);
         }
         dictionary::predict(&prefix, &self.pending.reading())
     }
@@ -219,11 +219,81 @@ impl Composition {
             self.selected
                 .retain(|word| word.span.start >= self.cursor || word.span.end <= self.cursor);
         }
-        self.memory.learn(
-            self.selected
-                .drain(..)
-                .map(|word| (self.syllables[word.span].as_flattened().to_vec(), word.text)),
-        )
+        let mut selected: Vec<Word> = std::mem::take(&mut self.selected);
+        if selected.is_empty() {
+            return None;
+        }
+        selected.sort_by_key(|word| word.span.start);
+        let mut choices: Vec<(Vec<u8>, Cow<'static, str>)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut push_choice = |span: Range<usize>, text: Cow<'static, str>| {
+            if span.is_empty()
+                || span.len() > MAX_SPAN
+                || self.syllables[span.clone()].contains(&LITERAL)
+            {
+                return;
+            }
+            let key = self.syllables[span].as_flattened().to_vec();
+            if seen.insert((key.clone(), text.clone())) {
+                choices.push((key, text));
+            }
+        };
+
+        for word in &selected {
+            push_choice(word.span.clone(), word.text.clone());
+        }
+
+        // 將相鄰手動選字（如 句 + 翎）合併記成自訂詞，避免下次再被字典詞（如 巨靈）覆蓋。
+        let mut run_start = 0;
+        while run_start < selected.len() {
+            let mut run_end = run_start;
+            while run_end + 1 < selected.len()
+                && selected[run_end].span.end == selected[run_end + 1].span.start
+                && !self.syllables[selected[run_start].span.start..selected[run_end + 1].span.end]
+                    .contains(&LITERAL)
+                && selected[run_end + 1].span.end - selected[run_start].span.start <= MAX_SPAN
+            {
+                run_end += 1;
+            }
+            if run_end > run_start {
+                let span = selected[run_start].span.start..selected[run_end].span.end;
+                let text: String = selected[run_start..=run_end]
+                    .iter()
+                    .map(|word| word.text.as_ref())
+                    .collect();
+                push_choice(span, Cow::Owned(text));
+            }
+            run_start = run_end + 1;
+        }
+
+        // 若手動選字拆開了原本字典會自動選出的多字詞（例如只改其中一字、另一字沿用記憶），
+        // 也記住該區間實際送出的組合詞。
+        let committed = self.best_path();
+        let unfixed = self.best_path_inner(false);
+        for word in unfixed {
+            if word.span.len() < 2 || word.span.len() > MAX_SPAN {
+                continue;
+            }
+            if !selected
+                .iter()
+                .any(|s| s.span.start < word.span.end && s.span.end > word.span.start)
+            {
+                continue;
+            }
+            let covered: Vec<&Word> = committed
+                .iter()
+                .filter(|c| c.span.start >= word.span.start && c.span.end <= word.span.end)
+                .collect();
+            let covered_len: usize = covered.iter().map(|c| c.span.len()).sum();
+            if covered_len == word.span.len() {
+                let text: String = covered.iter().map(|c| c.text.as_ref()).collect();
+                if text != word.text.as_ref() {
+                    push_choice(word.span, Cow::Owned(text));
+                }
+            }
+        }
+
+        self.memory.learn(choices.into_iter())
     }
 
     pub fn insert_component(&mut self, group: usize, value: u16) {
@@ -306,7 +376,7 @@ impl Composition {
                 output.push_str(pending);
                 inserted = true;
             }
-            output.push_str(word.text);
+            output.push_str(&word.text);
         }
         if !inserted {
             output.push_str(pending);
@@ -323,16 +393,25 @@ impl Composition {
             .max(end.saturating_sub(MAX_SPAN));
         let mut key = [0; MAX_SPAN * 2];
         let mut choices = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = std::collections::HashSet::<Cow<'static, str>>::new();
         for (index, syllable) in self.syllables[begin..end].iter().enumerate() {
             key[index * 2..index * 2 + 2].copy_from_slice(syllable);
         }
         for start in (begin..end).rev() {
-            for (text, _) in dictionary::words(&key[(start - begin) * 2..(end - begin) * 2]) {
-                if seen.insert(text) {
+            let reading = &key[(start - begin) * 2..(end - begin) * 2];
+            if let Some(remembered) = self.memory.get_cow(reading) {
+                if seen.insert(remembered.clone()) {
                     choices.push(Word {
                         span: start..end,
-                        text,
+                        text: remembered,
+                    });
+                }
+            }
+            for (text, _) in dictionary::words(reading) {
+                if seen.insert(Cow::Borrowed(text)) {
+                    choices.push(Word {
+                        span: start..end,
+                        text: Cow::Borrowed(text),
                     });
                 }
             }
@@ -355,7 +434,7 @@ impl Composition {
                 }) && self
                     .memory
                     .get(self.syllables[word.span.clone()].as_flattened())
-                    == Some(word.text)
+                    == Some(word.text.as_ref())
             })
         {
             choices[..=index].rotate_right(1);
@@ -399,10 +478,14 @@ impl Composition {
     }
 
     fn best_path(&self) -> Vec<Word> {
+        self.best_path_inner(true)
+    }
+
+    fn best_path_inner(&self, use_fixed: bool) -> Vec<Word> {
         struct Step {
             score: f64,
             start: usize,
-            text: &'static str,
+            text: Cow<'static, str>,
         }
 
         let len = self.syllables.len();
@@ -410,9 +493,16 @@ impl Composition {
         path[0] = Some(Step {
             score: 0.0,
             start: 0,
-            text: "",
+            text: Cow::Borrowed(""),
         });
-        let mut fixed = self.visible_fixed().peekable();
+        let fixed_words: Vec<&Word> = if use_fixed {
+            self.visible_fixed().collect()
+        } else {
+            self.visible_fixed()
+                .filter(|word| self.syllables[word.span.start] == LITERAL)
+                .collect()
+        };
+        let mut fixed = fixed_words.into_iter().peekable();
         for start in 0..len {
             let next_fixed = fixed.peek().copied();
             if next_fixed.is_some_and(|word| word.span.end <= start) {
@@ -427,7 +517,7 @@ impl Composition {
                     path[word.span.end] = Some(Step {
                         score,
                         start,
-                        text: word.text,
+                        text: word.text.clone(),
                     });
                     continue;
                 }
@@ -445,12 +535,15 @@ impl Composition {
                 let end = start + index + 1;
                 let reading = &key[..(index + 1) * 2];
                 let learned = if self.auto_select && index > 0 {
-                    self.memory.get(reading).map(|text| (text, 0.0))
+                    self.memory.get_cow(reading).map(|text| (text, 0.0))
                 } else {
                     None
                 };
-                if let Some((text, weight)) = learned.or_else(|| dictionary::words(reading).next())
-                {
+                if let Some((text, weight)) = learned.or_else(|| {
+                    dictionary::words(reading)
+                        .next()
+                        .map(|(text, weight)| (Cow::Borrowed(text), weight))
+                }) {
                     let score = score + weight;
                     if path[end]
                         .as_ref()
@@ -467,31 +560,44 @@ impl Composition {
             let step = path[end].as_ref().expect("每個音節皆有字典候選");
             result.push(Word {
                 span: step.start..end,
-                text: step.text,
+                text: step.text.clone(),
             });
             end = step.start;
         }
         result.reverse();
         if self.auto_select {
-            self.rerank(&mut result);
+            self.rerank(&mut result, use_fixed);
         }
         result
     }
 
-    fn rerank(&self, words: &mut [Word]) {
-        let mut fixed = self.visible_fixed().peekable();
+    fn rerank(&self, words: &mut [Word], use_fixed: bool) {
+        let fixed_words: Vec<&Word> = if use_fixed {
+            self.visible_fixed().collect()
+        } else {
+            self.visible_fixed()
+                .filter(|word| self.syllables[word.span.start] == LITERAL)
+                .collect()
+        };
+        let mut fixed = fixed_words.into_iter().peekable();
         for i in 0..words.len() {
             let word = &words[i];
             if fixed.next_if(|f| f.span == word.span).is_some() {
                 continue;
             }
-            let left = i.checked_sub(1).map(|j| words[j].text).unwrap_or_default();
-            let right = words.get(i + 1).map(|w| w.text).unwrap_or_default();
+            let left = i
+                .checked_sub(1)
+                .map(|j| words[j].text.as_ref())
+                .unwrap_or_default();
+            let right = words
+                .get(i + 1)
+                .map(|w| w.text.as_ref())
+                .unwrap_or_default();
             let key = self.syllables[word.span.clone()].as_flattened();
             if let Some(text) = self
                 .memory
-                .get(key)
-                .or_else(|| crate::context::select(key, left, right))
+                .get_cow(key)
+                .or_else(|| crate::context::select(key, left, right).map(Cow::Borrowed))
             {
                 words[i].text = text;
             }
@@ -515,9 +621,13 @@ impl Word {
         let mut chars = self.text.char_indices().skip(index - self.span.start);
         let (start, _) = chars.next()?;
         let end = chars.next().map_or(self.text.len(), |(start, _)| start);
+        let text = match &self.text {
+            Cow::Borrowed(s) => Cow::Borrowed(&s[start..end]),
+            Cow::Owned(s) => Cow::Owned(s[start..end].to_owned()),
+        };
         Some(Self {
             span: index..index + 1,
-            text: &self.text[start..end],
+            text,
         })
     }
 }
@@ -527,7 +637,7 @@ fn grid_needs_a_second_column_and_clamps_incomplete_columns() {
     use crate::{candidates::GridAction, keys::*};
     let word = Word {
         span: 0..1,
-        text: "字",
+        text: Cow::Borrowed("字"),
     };
     let mut list = Candidates {
         words: vec![word.clone(); 9],
