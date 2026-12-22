@@ -4,6 +4,22 @@ if [[ ! -f vendor/McBopomofoWeb/src/McBopomofo/WebData.ts ]]; then
   echo '缺少詞庫，請執行 git submodule update --init --recursive'
   exit 1
 fi
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  cargo fmt --manifest-path native/Cargo.toml --all -- --check
+  cargo clippy --locked --manifest-path native/engine/Cargo.toml --all-targets -- -D warnings
+  cargo clippy --locked --manifest-path native/ffi/Cargo.toml --all-targets -- -D warnings
+  cargo test --locked --manifest-path native/engine/Cargo.toml
+  cargo test --locked --manifest-path native/ffi/Cargo.toml
+  cargo build --locked --manifest-path native/ffi/Cargo.toml
+  swift test --package-path macos
+  swift macos/Scripts/test-signature.swift
+  plutil -lint macos/Resources/Info.plist macos/Resources/LauncherInfo.plist macos/Resources/zh-Hant.lproj/InfoPlist.strings macos/Resources/en.lproj/InfoPlist.strings
+  bash -n macos/Scripts/build.sh macos/Scripts/install.sh macos/Scripts/uninstall.sh macos/Scripts/package-dmg.sh macos/Scripts/sign-release.sh macos/Scripts/publish.sh macos/Scripts/test-install.sh
+  bash macos/Scripts/build.sh
+  bash macos/Scripts/package-dmg.sh
+  bash macos/Scripts/test-install.sh
+  exit 0
+fi
 powershell.exe -NonInteractive -NoProfile -File tests/release.ps1
 powershell.exe -NonInteractive -NoProfile -File installer/build.ps1
 if [[ -d vendor/McBopomofoWeb/node_modules/webpack ]]; then

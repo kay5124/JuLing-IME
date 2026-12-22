@@ -12,7 +12,15 @@ final class ContractSmokeTests: XCTestCase {
         XCTAssertEqual(vm.rows[1].title, "注")
     }
 
-    func testFFILinksRustVersion() {
-        XCTAssertEqual(JuLingEngineClient.version, "0.7.10")
+    func testFFILinksRustVersion() throws {
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let data = try Data(contentsOf: repo.appendingPathComponent("package.json"))
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let expected = try XCTUnwrap(obj["version"] as? String)
+        XCTAssertEqual(JuLingEngineClient.version, expected)
     }
 }
