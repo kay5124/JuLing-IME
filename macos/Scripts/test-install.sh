@@ -29,8 +29,25 @@ kill "$other"
 codesign --verify --deep --strict "$target"
 bash "$scripts/uninstall.sh"
 test ! -e "$target"
-grep -q 'NSApplication\.shared' "$scripts/replace.swift" || {
-    echo 'replace.swift 呼叫 TISRegisterInputSource 前缺少 NSApplication.shared 初始化。' >&2
-    exit 1
-}
+python3 - "$scripts/.." <<'PY'
+import plistlib, sys
+from pathlib import Path
+
+macos = Path(sys.argv[1])
+info = plistlib.loads((macos / "Resources/Info.plist").read_bytes())
+assert not info.get("LSBackgroundOnly"), "Info.plist 禁止使用 LSBackgroundOnly，請改用 LSUIElement"
+assert info.get("LSUIElement") is True, "Info.plist 必須設定 LSUIElement=true"
+assert info.get("TISInputSourceID"), "Info.plist 頂層必須設定 TISInputSourceID"
+modes = info.get("ComponentInputModeDict", {}).get("tsInputModeListKey", {})
+assert modes, "Info.plist 缺少 tsInputModeListKey"
+for mode_id, mode in modes.items():
+    assert mode.get("tsInputModeDefaultStateKey") is True, f"{mode_id} 缺少 tsInputModeDefaultStateKey=true"
+    assert "TISInputSourceID" not in mode, f"{mode_id} 子字典禁止重複宣告 TISInputSourceID"
+
+for swift_file in (macos / "Scripts").glob("*.swift"):
+    text = swift_file.read_text(encoding="utf-8")
+    if any(tok in text for tok in ("TISRegisterInputSource", "TISEnableInputSource", "TISCreateInputSourceList")):
+        assert "NSApplication.shared" in text, f"{swift_file.name} 呼叫 Carbon TIS API 前必須初始化 NSApplication.shared"
+print("macOS IMK 靜態結構檢查通過")
+PY
 echo '已驗證安裝、精確停止舊行程、保留同名程式、原地更新及卸載。'
