@@ -36,6 +36,39 @@ rm -rf "$JULING_INSTALL_DIR/.juling-install.LEAKED"
 kill -0 "$other"
 kill "$other"
 codesign --verify --deep --strict "$target"
+stage="$JULING_INSTALL_DIR/.juling-update-$(uuidgen)/JuLing.app"
+mkdir -p "$(dirname "$stage")"
+ditto "$app" "$stage"
+helper="$stage/Contents/MacOS/JuLingInstall"
+/usr/bin/xattr -drs com.apple.quarantine "$stage"
+codesign --verify --deep --strict "$stage"
+if "$helper" install "$target" --keep-pid 1 || "$helper" install "$target" --keep-pid "$other"; then
+    echo '不合法的保留行程參數未被拒絕。' >&2
+    exit 1
+fi
+swiftc - -o "$work/parent" <<'SWIFT'
+import Foundation
+let child = Process()
+child.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
+child.arguments = ["install", CommandLine.arguments[2], "--keep-pid", String(getpid())]
+try child.run()
+child.waitUntilExit()
+exit(child.terminationStatus)
+SWIFT
+cp "$work/parent" "$target/Contents/MacOS/JuLing"
+sibling="$JULING_INSTALL_DIR/.juling-launcher-$(uuidgen)/JuLing.app/Contents/MacOS"
+mkdir -p "$sibling"
+cp "$work/JuLing" "$sibling/JuLing"
+"$sibling/JuLing" & sibling_pid=$!
+sleep 0.3
+kill -0 "$sibling_pid"
+"$target/Contents/MacOS/JuLing" "$helper" "$target"
+if kill -0 "$sibling_pid" 2>/dev/null; then
+    echo '保留呼叫者時未結束其他句翎行程。' >&2
+    exit 1
+fi
+codesign --verify --deep --strict "$target"
+echo '已驗證 --keep-pid 僅保留呼叫者。'
 bash "$scripts/uninstall.sh"
 test ! -e "$target"
 python3 - "$scripts/.." <<'PY'
@@ -59,6 +92,13 @@ for swift_file in (macos / "Scripts").glob("*.swift"):
     if any(tok in text for tok in ("TISRegisterInputSource", "TISEnableInputSource", "TISCreateInputSourceList")):
         assert "NSApplication.shared" in text, f"{swift_file.name} 呼叫 Carbon TIS API 前必須初始化 NSApplication.shared"
 replace_src = (macos / "Scripts/replace.swift").read_text(encoding="utf-8")
+launcher = (macos / "Scripts/launcher.swift").read_text(encoding="utf-8")
+for token in ("--keep-pid", "getppid()", 'action == "install"', "pid != keepPid"):
+    assert token in replace_src, f"replace.swift 缺少 {token}"
+for token in (".juling-install.lock", "LOCK_EX | LOCK_NB", "O_NOFOLLOW", "SecTranslocateCreateOriginalPathForURL",
+              "com.apple.quarantine", "RENAME_SWAP", "RENAME_EXCL", "TISSelectInputSource", "--settings"):
+    assert token in launcher, f"launcher.swift 缺少 {token}"
+assert "句翎注音已安裝並啟用" not in launcher
 assert "com.apple.IntlDataCache" in replace_src, "replace.swift 安裝時必須刷新使用者 IntlDataCache 避免系統設定不顯示新輸入法"
 assert "contentsOfDirectory(\n            at: cacheRoot" in replace_src, "replace.swift 必須清除所有沙盒 App 子目錄的 IntlDataCache，否則文字編輯等 App 看不到新輸入法"
 assert "com.apple.systempreferences" in replace_src, "replace.swift 必須確認系統設定未開啟才重啟 KeyboardSettings，避免跳出擴充套件錯誤"

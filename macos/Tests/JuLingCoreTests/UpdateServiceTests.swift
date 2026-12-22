@@ -13,6 +13,11 @@ final class UpdateServiceTests: XCTestCase {
     var requests = [String]()
     var signature: Data?
     var metadata: [String: Any] = [:]
+    private var methods: URL { root.appendingPathComponent("Input Methods") }
+    private var apps: URL { root.appendingPathComponent("Applications") }
+    private var systemApps: URL { root.appendingPathComponent("System Applications") }
+    private var calls = [[String]]()
+    private var launches = 0
 
     override func setUpWithError() throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -35,7 +40,24 @@ final class UpdateServiceTests: XCTestCase {
     }
 
     var service: UpdateService {
-        UpdateService(current: "1.9.9", key: key.publicKey.x963Representation, caches: root, transport: { [unowned self] url, limit in
+        let installer = UpdateInstaller(methods: methods, applications: [systemApps, apps], launch: { [unowned self] task in
+            XCTAssertEqual(task.executableURL?.path, self.methods.appendingPathComponent("JuLing.app/Contents/MacOS/JuLing").path)
+            XCTAssertEqual(task.arguments, ["--about"])
+            self.launches += 1
+            if self.launches == 1 { throw JuLingBackendError("模擬首次啟動失敗") }
+        }) { [unowned self] helper, args in
+            XCTAssertEqual(helper.lastPathComponent, "JuLingInstall")
+            XCTAssertTrue(FileManager.default.isExecutableFile(atPath: helper.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: self.methods.appendingPathComponent("JuLing.app").path))
+            let folders = try FileManager.default.contentsOfDirectory(atPath: self.methods.path)
+            for name in folders where name.hasPrefix(".juling-mount-") {
+                let volume = self.methods.appendingPathComponent(name).appendingPathComponent("volume")
+                XCTAssertFalse(FileManager.default.fileExists(atPath: volume.appendingPathComponent("JuLing.app").path))
+                XCTAssertFalse(FileManager.default.fileExists(atPath: volume.appendingPathComponent("句翎注音.app").path))
+            }
+            self.calls.append(args)
+        }
+        return UpdateService(current: "1.9.9", key: key.publicKey.x963Representation, caches: root, installer: installer, transport: { [unowned self] url, limit in
             self.requests.append(url.absoluteString)
             switch url.lastPathComponent {
             case "latest":
@@ -47,6 +69,171 @@ final class UpdateServiceTests: XCTestCase {
             default: return .body(self.image)
             }
         }, open: { [unowned self] in self.opened.append($0); return true })
+    }
+
+    private func run(_ path: String, _ args: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = args
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw JuLingBackendError("測試建置失敗 \(path)") }
+    }
+
+    private func makeBundle(_ app: URL, launcher: Bool, version: String) throws {
+        let bin = app.appendingPathComponent("Contents/MacOS")
+        let fm = FileManager.default
+        try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        let name = launcher ? "JuLingLauncher" : "JuLing"
+        let info = ["CFBundleIdentifier": JuLingPaths.bundleIdentifier + (launcher ? ".Launcher" : ""),
+                    "CFBundleExecutable": name, "CFBundlePackageType": "APPL", "CFBundleShortVersionString": version]
+        try PropertyListEncoder().encode(info).write(to: app.appendingPathComponent("Contents/Info.plist"))
+        for executable in launcher ? [name] : [name, "JuLingInstall"] {
+            try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: bin.appendingPathComponent(executable))
+        }
+        try run("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", app.path])
+    }
+
+    private func downloadDMG(_ updater: UpdateService, version: String = "1.10.0", launcher: String? = nil,
+                             symlink: Bool = false) async throws -> URL {
+        let volume = root.appendingPathComponent("volume")
+        let outer = volume.appendingPathComponent("句翎注音.app")
+        if symlink {
+            try FileManager.default.createDirectory(at: outer, withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: outer.appendingPathComponent("Contents"), withDestinationURL: root)
+        } else {
+            let parent = launcher == nil ? volume : outer.appendingPathComponent("Contents/Resources")
+            try makeBundle(parent.appendingPathComponent("JuLing.app"), launcher: false, version: version)
+            if let launcher { try makeBundle(outer, launcher: true, version: launcher) }
+        }
+        let file = root.appendingPathComponent("image.dmg")
+        try run("/usr/bin/hdiutil", ["create", "-srcfolder", volume.path, "-fs", "HFS+", "-format", "UDZO", file.path])
+        image = try Data(contentsOf: file)
+        try sign()
+        guard case let .updateAvailable(_, url) = await updater.check() else {
+            throw JuLingBackendError("測試映像檔未通過驗簽")
+        }
+        return url
+    }
+
+    func testInstallEmbeddedAndKeepOldBundleUntilRelaunch() async throws {
+        let updater = service
+        let file = try await downloadDMG(updater, launcher: "1.10.0")
+        try updater.verifyAndInstallUpdate(at: file)
+        let fm = FileManager.default
+        XCTAssertFalse(fm.fileExists(atPath: file.path))
+        XCTAssertTrue(fm.fileExists(atPath: apps.appendingPathComponent("句翎注音.app").path))
+        XCTAssertEqual(calls, [["install", methods.appendingPathComponent("JuLing.app").path, "--keep-pid", String(getpid())]])
+        XCTAssertThrowsError(try updater.verifyAndInstallUpdate(at: file))
+        XCTAssertThrowsError(try updater.relaunchInstalledApp(tab: .about))
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: methods.path).contains { $0.hasPrefix(".juling-update-") })
+        try updater.relaunchInstalledApp(tab: .about)
+        XCTAssertEqual(launches, 2)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: methods.path), [".juling-install.lock"])
+    }
+
+    func testInstallRootDMG() async throws {
+        let updater = service
+        let file = try await downloadDMG(updater)
+        try updater.verifyAndInstallUpdate(at: file)
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertTrue(opened.isEmpty)
+    }
+
+    func testExistingUserLauncherWinsOverWritableSystemDirectory() async throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: systemApps, withIntermediateDirectories: false)
+        let installed = apps.appendingPathComponent("句翎注音.app")
+        try makeBundle(installed, launcher: true, version: "1.9.9")
+        let updater = service
+        let file = try await downloadDMG(updater, launcher: "1.10.0")
+        try updater.verifyAndInstallUpdate(at: file)
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: systemApps.path).isEmpty)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: apps.path), ["句翎注音.app"])
+        let data = try Data(contentsOf: installed.appendingPathComponent("Contents/Info.plist"))
+        let info = try PropertyListDecoder().decode([String: String].self, from: data)
+        XCTAssertEqual(info["CFBundleShortVersionString"], "1.10.0")
+    }
+
+    func testInstallLockAndCleanupDoNotFollowLinks() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: methods, withIntermediateDirectories: true)
+        let lock = methods.appendingPathComponent(".juling-install.lock")
+        let link = methods.appendingPathComponent(".juling-update-\(UUID().uuidString)")
+        let stale = methods.appendingPathComponent(".juling-launcher-\(UUID().uuidString)")
+        try fm.createDirectory(at: stale, withIntermediateDirectories: false)
+        try fm.createSymbolicLink(at: link, withDestinationURL: root)
+        try fm.createSymbolicLink(at: lock, withDestinationURL: root.appendingPathComponent("elsewhere"))
+        let installer = UpdateInstaller(methods: methods, applications: [apps])
+        XCTAssertThrowsError(try installer.begin())
+        XCTAssertTrue(fm.fileExists(atPath: stale.path))
+        try fm.removeItem(at: lock)
+        let pending = try installer.begin()
+        XCTAssertEqual(try fm.attributesOfItem(atPath: pending.stage.path)[.posixPermissions] as? Int, 0o700)
+        XCTAssertFalse(fm.fileExists(atPath: stale.path))
+        XCTAssertTrue(fm.fileExists(atPath: link.path))
+    }
+
+    func testReopenRejectsChangesDuringCallbackAndHardLinks() throws {
+        let store = UpdateStore(caches: root)
+        let file = try store.save(image)
+        let alias = root.appendingPathComponent("alias")
+        try FileManager.default.linkItem(at: file, to: alias)
+        XCTAssertThrowsError(try store.reopen(file, size: image.count, verify: { _ in XCTFail() }) { _, _ in XCTFail() })
+        try FileManager.default.removeItem(at: alias)
+        try store.reopen(file, size: image.count, verify: { XCTAssertEqual($0, image) }) { location, check in
+            try FileManager.default.moveItem(at: location, to: alias)
+            try image.write(to: location)
+            XCTAssertThrowsError(try check())
+        }
+    }
+
+    func testRejectSymlinkInDMG() async throws {
+        let updater = service
+        let file = try await downloadDMG(updater, symlink: true)
+        XCTAssertThrowsError(try updater.verifyAndInstallUpdate(at: file)) {
+            XCTAssertTrue($0.localizedDescription.contains("路徑"))
+        }
+        XCTAssertTrue(calls.isEmpty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: methods.path), [".juling-install.lock"])
+    }
+
+    func testRejectWrongVersionInDMG() async throws {
+        let updater = service
+        let file = try await downloadDMG(updater, version: "1.9.0")
+        XCTAssertThrowsError(try updater.verifyAndInstallUpdate(at: file)) {
+            XCTAssertTrue($0.localizedDescription.contains("版本"))
+        }
+        XCTAssertTrue(calls.isEmpty)
+    }
+
+    func testRejectWrongLauncherVersionInDMG() async throws {
+        let updater = service
+        let file = try await downloadDMG(updater, launcher: "1.9.0")
+        XCTAssertThrowsError(try updater.verifyAndInstallUpdate(at: file)) {
+            XCTAssertTrue($0.localizedDescription.contains("版本"))
+        }
+        XCTAssertTrue(calls.isEmpty)
+    }
+
+    func testInstallRejectsUnknownFileLockContentionAndChangedBytes() async throws {
+        let updater = service
+        guard case let .updateAvailable(_, file) = await updater.check() else { return XCTFail() }
+        XCTAssertThrowsError(try service.verifyAndInstallUpdate(at: file))
+        try FileManager.default.createDirectory(at: methods, withIntermediateDirectories: true)
+        let fd = open(methods.appendingPathComponent(".juling-install.lock").path, O_CREAT | O_RDWR, 0o600)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        XCTAssertThrowsError(try updater.verifyAndInstallUpdate(at: file)) {
+            XCTAssertTrue($0.localizedDescription.contains("安裝中"))
+        }
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+        image[0] ^= 1
+        try image.write(to: file)
+        XCTAssertThrowsError(try updater.verifyAndInstallUpdate(at: file)) {
+            XCTAssertTrue($0.localizedDescription.contains("雜湊"))
+        }
+        XCTAssertTrue(calls.isEmpty)
     }
 
     func testKeyMatchesRepo() throws {

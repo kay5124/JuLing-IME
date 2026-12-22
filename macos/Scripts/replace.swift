@@ -8,10 +8,20 @@ func fail(_ message: String) -> Never {
 }
 
 let args = CommandLine.arguments
-guard args.count == 3, ["install", "uninstall", "build"].contains(args[1]) else {
+guard [3, 5].contains(args.count), ["install", "uninstall", "build"].contains(args[1]) else {
     fail("請透過句翎建置、安裝或解除安裝腳本執行。")
 }
 let action = args[1]
+let keepPid: pid_t?
+if args.count == 5 {
+    guard action == "install", args[3] == "--keep-pid",
+          let pid = pid_t(args[4]), pid > 1, pid == getppid() else {
+        fail("僅可保留啟動安裝的行程。")
+    }
+    keepPid = pid
+} else {
+    keepPid = nil
+}
 let target = URL(fileURLWithPath: args[2]).standardizedFileURL
 let fm = FileManager.default
 let exists = fm.fileExists(atPath: target.path)
@@ -32,7 +42,8 @@ func matchesJuLingExecutable(_ path: String, parentDir: String, extraExecutable:
     if let extraExecutable, path == extraExecutable { return true }
     let suffix = "/JuLing.app/Contents/MacOS/JuLing"
     guard path.hasSuffix(suffix) else { return false }
-    for prefix in [parentDir + "/.juling-install.", parentDir + "/.juling-launcher-"] where path.hasPrefix(prefix) {
+    for prefix in [parentDir + "/.juling-install.", parentDir + "/.juling-launcher-",
+                   parentDir + "/.juling-update-"] where path.hasPrefix(prefix) {
         let mid = path.dropFirst(prefix.count).dropLast(suffix.count)
         if !mid.isEmpty && !mid.contains("/") { return true }
     }
@@ -50,7 +61,7 @@ func matchingJuLingPids(parentDir: String, extraExecutable: String?) -> [pid_t] 
     let bytes = Int32(pids.count * MemoryLayout<pid_t>.stride)
     let total = proc_listallpids(&pids, bytes)
     guard total > 0, total < pids.count else { fail("無法確認句翎是否執行中。") }
-    for pid in pids.prefix(Int(total)) where pid > 1 && pid != selfPid {
+    for pid in pids.prefix(Int(total)) where pid > 1 && pid != selfPid && pid != keepPid {
         if let path = processPath(pid),
            matchesJuLingExecutable(path, parentDir: parentDir, extraExecutable: extraExecutable) {
             found.insert(pid)
@@ -61,7 +72,7 @@ func matchingJuLingPids(parentDir: String, extraExecutable: String?) -> [pid_t] 
     // 透過 NSRunningApplication 依 bundleIdentifier + 原始 executableURL 補抓殘留行程。
     for app in NSRunningApplication.runningApplications(withBundleIdentifier: "com.juling.inputmethod.JuLing") {
         let pid = app.processIdentifier
-        guard pid > 1, pid != selfPid else { continue }
+        guard pid > 1, pid != selfPid, pid != keepPid else { continue }
         if let execPath = app.executableURL?.standardizedFileURL.path,
            execPath == targetExecutable || matchesJuLingExecutable(execPath, parentDir: parentDir, extraExecutable: extraExecutable) {
             found.insert(pid)

@@ -4,6 +4,9 @@ import Foundation
 
 final class LauncherApp {
     private static let imeBundleID = "com.juling.inputmethod.JuLing"
+    private static let launcherID = imeBundleID + ".Launcher"
+    private let applications = [URL(fileURLWithPath: "/Applications"),
+                                FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
     private let fm = FileManager.default
     private let installDir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Input Methods", isDirectory: true)
@@ -31,11 +34,98 @@ final class LauncherApp {
         task.standardError = pipe
         do {
             try task.run()
-            task.waitUntilExit()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
             return (task.terminationStatus, String(data: data, encoding: .utf8) ?? "")
         } catch {
             return (1, error.localizedDescription)
+        }
+    }
+
+    private func directory(_ url: URL) -> Bool {
+        var st = stat()
+        return lstat(url.path, &st) == 0 && st.st_mode & S_IFMT == S_IFDIR
+    }
+
+    private func acquireLock() -> Int32? {
+        guard (try? fm.createDirectory(at: installDir, withIntermediateDirectories: true)) != nil,
+              directory(installDir) else { return nil }
+        let fd = open(installDir.appendingPathComponent(".juling-install.lock").path,
+                      O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { return nil }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_uid == getuid(),
+              st.st_nlink == 1, st.st_mode & 0o7777 == 0o600, flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            return nil
+        }
+        for parent in [installDir] + applications where directory(parent) {
+            let prefix = ".juling-launcher-"
+            for name in (try? fm.contentsOfDirectory(atPath: parent.path)) ?? [] where name.hasPrefix(prefix) {
+                let url = parent.appendingPathComponent(name)
+                guard UUID(uuidString: String(name.dropFirst(prefix.count))) != nil,
+                      lstat(url.path, &st) == 0, st.st_uid == getuid(), st.st_mode & S_IFMT == S_IFDIR else { continue }
+                try? fm.removeItem(at: url)
+            }
+        }
+        return fd
+    }
+
+    private func originalPath(_ url: URL) -> URL? {
+        guard let library = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY) else { return nil }
+        defer { dlclose(library) }
+        guard let symbol = dlsym(library, "SecTranslocateCreateOriginalPathForURL") else { return nil }
+        typealias Original = @convention(c) (CFURL, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<CFURL>?
+        guard let result = unsafeBitCast(symbol, to: Original.self)(url as CFURL, nil) else { return nil }
+        return result.takeRetainedValue() as URL
+    }
+
+    private func launcherExists(_ url: URL) -> Bool? {
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else { return errno == ENOENT ? false : nil }
+        let contents = url.appendingPathComponent("Contents")
+        let plist = contents.appendingPathComponent("Info.plist")
+        guard directory(url), directory(contents), lstat(plist.path, &st) == 0, st.st_mode & S_IFMT == S_IFREG,
+              let data = try? Data(contentsOf: plist),
+              let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              info["CFBundleIdentifier"] as? String == Self.launcherID else { return nil }
+        return true
+    }
+
+    private func launcherTarget() -> URL? {
+        let name = "句翎注音.app"
+        for parent in applications where directory(parent) {
+            let dest = parent.appendingPathComponent(name)
+            if launcherExists(dest) == true { return dest }
+        }
+        for parent in applications {
+            if !fm.fileExists(atPath: parent.path) {
+                try? fm.createDirectory(at: parent, withIntermediateDirectories: false)
+            }
+            let dest = parent.appendingPathComponent(name)
+            if directory(parent), fm.isWritableFile(atPath: parent.path), launcherExists(dest) == false { return dest }
+        }
+        return nil
+    }
+
+    private func installLauncherIfNeeded() {
+        let source = Bundle.main.bundleURL
+        let original = originalPath(source) ?? source
+        let installed = applications.contains { $0.standardizedFileURL.path == original.deletingLastPathComponent().path }
+        guard !installed || source.path.contains("/AppTranslocation/") || source.path.hasPrefix("/Volumes/"),
+              let target = launcherTarget() else { return }
+        let temp = target.deletingLastPathComponent().appendingPathComponent(".juling-launcher-\(UUID().uuidString)")
+        guard mkdir(temp.path, 0o700) == 0 else { return }
+        defer { try? fm.removeItem(at: temp) }
+        let staged = temp.appendingPathComponent(target.lastPathComponent)
+        guard runProcess("/usr/bin/ditto", [source.path, staged.path]).0 == 0,
+              runProcess("/usr/bin/xattr", ["-drs", "com.apple.quarantine", staged.path]).0 == 0,
+              launcherExists(staged) == true,
+              runProcess("/usr/bin/codesign", ["--verify", "--deep", "--strict",
+                  "-R=identifier \"\(Self.launcherID)\"", staged.path]).0 == 0,
+              let exists = launcherExists(target) else { return }
+        if renamex_np(staged.path, target.path, UInt32(exists ? RENAME_SWAP : RENAME_EXCL)) != 0 {
+            NSLog("未能安裝句翎設定程式，繼續安裝輸入法（%d）", errno)
         }
     }
 
@@ -43,7 +133,9 @@ final class LauncherApp {
         guard fm.fileExists(atPath: installedIME.path) else { return true }
         let installedVersion = Bundle(url: installedIME)?.infoDictionary?["CFBundleShortVersionString"] as? String
         let embeddedVersion = Bundle(url: embedded)?.infoDictionary?["CFBundleShortVersionString"] as? String
-        if installedVersion != embeddedVersion { return true }
+        if let installedVersion, let embeddedVersion, installedVersion != embeddedVersion {
+            return embeddedVersion.compare(installedVersion, options: .numeric) == .orderedDescending
+        }
         let installedBin = installedIME.appendingPathComponent("Contents/MacOS/JuLing")
         let embeddedBin = embedded.appendingPathComponent("Contents/MacOS/JuLing")
         let installedDate = (try? fm.attributesOfItem(atPath: installedBin.path)[.modificationDate] as? Date) ?? .distantPast
@@ -52,24 +144,21 @@ final class LauncherApp {
     }
 
     private func installFromEmbedded(_ embedded: URL) -> Bool {
-        do {
-            try fm.createDirectory(at: installDir, withIntermediateDirectories: true)
-        } catch {
-            showAlert(title: "無法建立輸入法資料夾", message: error.localizedDescription, style: .critical)
-            return false
-        }
         let stagingParent = installDir.appendingPathComponent(".juling-launcher-\(UUID().uuidString)", isDirectory: true)
         let staged = stagingParent.appendingPathComponent("JuLing.app", isDirectory: true)
-        defer { try? fm.removeItem(at: stagingParent) }
-        do {
-            try fm.createDirectory(at: stagingParent, withIntermediateDirectories: true)
-        } catch {
-            showAlert(title: "安裝失敗", message: error.localizedDescription, style: .critical)
+        guard directory(embedded), mkdir(stagingParent.path, 0o700) == 0 else {
+            showAlert(title: "安裝失敗", message: "請確認輸入法來源及安裝目錄權限。", style: .critical)
             return false
         }
+        defer { try? fm.removeItem(at: stagingParent) }
         let (dittoStatus, dittoOut) = runProcess("/usr/bin/ditto", [embedded.path, staged.path])
         guard dittoStatus == 0 else {
             showAlert(title: "複製輸入法失敗", message: dittoOut, style: .critical)
+            return false
+        }
+        let (clearStatus, clearOut) = runProcess("/usr/bin/xattr", ["-drs", "com.apple.quarantine", staged.path])
+        guard clearStatus == 0 else {
+            showAlert(title: "無法準備輸入法", message: clearOut, style: .critical)
             return false
         }
         let (verifyStatus, verifyOut) = runProcess("/usr/bin/codesign", [
@@ -90,16 +179,21 @@ final class LauncherApp {
         return true
     }
 
-    private func ensureEnabled() {
+    private func ensureEnabled(select: Bool = false) {
         _ = NSApplication.shared
         _ = TISRegisterInputSource(installedIME as CFURL)
         if let rawList = TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource] {
+            var modes: [String: TISInputSource] = [:]
             for source in rawList {
                 guard let rawID = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { continue }
                 let id = Unmanaged<CFString>.fromOpaque(rawID).takeUnretainedValue() as String
                 if id == Self.imeBundleID || id.hasPrefix(Self.imeBundleID + ".") {
                     _ = TISEnableInputSource(source)
+                    modes[id] = source
                 }
+            }
+            if select, let source = modes["com.juling.inputmethod.JuLing.JuLing.zh"] ?? modes[Self.imeBundleID + ".zh"] {
+                _ = TISSelectInputSource(source)
             }
         }
     }
@@ -108,12 +202,16 @@ final class LauncherApp {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.regular)
 
-        var freshlyInstalled = false
+        guard let lock = acquireLock() else {
+            showAlert(title: "無法開始安裝", message: "請確認安裝目錄權限，或等其他安裝完成後重試。", style: .warning)
+            exit(1)
+        }
+        installLauncherIfNeeded()
         if let embedded = embeddedIME, fm.fileExists(atPath: embedded.path) {
             let wasMissing = !fm.fileExists(atPath: installedIME.path)
             if needsInstall(embedded: embedded) {
                 guard installFromEmbedded(embedded) else { exit(1) }
-                freshlyInstalled = wasMissing
+                if wasMissing { ensureEnabled(select: true) }
             } else {
                 ensureEnabled()
             }
@@ -129,13 +227,7 @@ final class LauncherApp {
             exit(1)
         }
 
-        if freshlyInstalled {
-            showAlert(
-                title: "句翎注音已安裝並啟用",
-                message: "已安裝至 ~/Library/Input Methods/JuLing.app 並註冊輸入法。\n\n接下來將開啟句翎設定；若右上角輸入法清單尚未出現，請到「系統設定 → 鍵盤 → 文字輸入 → 編輯」確認加入「句翎注音」，或重新開啟輸入程式。"
-            )
-        }
-
+        close(lock)
         let task = Process()
         task.executableURL = settingsExecutable
         task.arguments = ["--settings"]
