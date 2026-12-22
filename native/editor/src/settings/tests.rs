@@ -99,7 +99,7 @@ pub(crate) fn change_preferences(real: Model) {
     b.go(Page::General);
     send(b.hwnd.get(), WM_ACTIVATE, WA_ACTIVE as usize, 0);
     assert_eq!(b.text(ACTION), "輸出簡體字，開啟");
-    assert_eq!(b.text(ACTION + 1), "標點符號，全形");
+    assert_eq!(b.text(ACTION + 1), "標點符號，半形");
     assert!(!b.is_on(Task::AutoSelect));
 }
 
