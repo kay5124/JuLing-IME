@@ -76,8 +76,11 @@ public final class InputSessionCoordinator {
         if !k.option && k.ctrl && k.shift && k.vk == 0xBA {
             return InputResult(handled: true, launchPhrases: !repeating)
         }
-        if !k.option && k.ctrl && k.shift && k.vk == 71 {
-            if !repeating { engine.toggleSimplified() }
+        if k.option && !k.ctrl && k.shift && k.vk == 71 {
+            if !repeating {
+                engine.toggleSimplified()
+                return InputResult(handled: true, status: engine.simplified ? "簡體" : "繁體")
+            }
             return InputResult(handled: true)
         }
         if !k.option && k.shift && !k.ctrl && k.vk == 32 {

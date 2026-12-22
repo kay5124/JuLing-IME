@@ -27,24 +27,64 @@ func processPath(_ pid: pid_t) -> String? {
     return String(cString: buffer)
 }
 
-func stopInputMethod() {
-    guard let parent = realpath(target.deletingLastPathComponent().path, nil) else {
-        fail("無法確認安裝資料夾。")
+func matchesJuLingExecutable(_ path: String, parentDir: String, extraExecutable: String?) -> Bool {
+    if path == parentDir + "/JuLing.app/Contents/MacOS/JuLing" { return true }
+    if let extraExecutable, path == extraExecutable { return true }
+    let suffix = "/JuLing.app/Contents/MacOS/JuLing"
+    guard path.hasSuffix(suffix) else { return false }
+    for prefix in [parentDir + "/.juling-install.", parentDir + "/.juling-launcher-"] where path.hasPrefix(prefix) {
+        let mid = path.dropFirst(prefix.count).dropLast(suffix.count)
+        if !mid.isEmpty && !mid.contains("/") { return true }
     }
-    defer { free(parent) }
-    let executable = String(cString: parent) + "/JuLing.app/Contents/MacOS/JuLing"
+    return false
+}
+
+func matchingJuLingPids(parentDir: String, extraExecutable: String?) -> [pid_t] {
+    let selfPid = getpid()
+    let targetExecutable = parentDir + "/JuLing.app/Contents/MacOS/JuLing"
+    var found = Set<pid_t>()
+
     let count = proc_listallpids(nil, 0)
     guard count > 0 else { fail("無法取得執行中的行程。") }
     var pids = [pid_t](repeating: 0, count: Int(count) + 128)
     let bytes = Int32(pids.count * MemoryLayout<pid_t>.stride)
     let total = proc_listallpids(&pids, bytes)
     guard total > 0, total < pids.count else { fail("無法確認句翎是否執行中。") }
-    for pid in pids.prefix(Int(total)) where pid > 1 && processPath(pid) == executable {
+    for pid in pids.prefix(Int(total)) where pid > 1 && pid != selfPid {
+        if let path = processPath(pid),
+           matchesJuLingExecutable(path, parentDir: parentDir, extraExecutable: extraExecutable) {
+            found.insert(pid)
+        }
+    }
+
+    // 若舊版 bundle 已被 RENAME_SWAP 並刪除，proc_pidpath 會回傳 ENOENT；
+    // 透過 NSRunningApplication 依 bundleIdentifier + 原始 executableURL 補抓殘留行程。
+    for app in NSRunningApplication.runningApplications(withBundleIdentifier: "com.juling.inputmethod.JuLing") {
+        let pid = app.processIdentifier
+        guard pid > 1, pid != selfPid else { continue }
+        if let execPath = app.executableURL?.standardizedFileURL.path,
+           execPath == targetExecutable || matchesJuLingExecutable(execPath, parentDir: parentDir, extraExecutable: extraExecutable) {
+            found.insert(pid)
+        }
+    }
+    return Array(found).sorted()
+}
+
+func stopInputMethod(extraExecutable: String? = nil) {
+    guard let parent = realpath(target.deletingLastPathComponent().path, nil) else {
+        fail("無法確認安裝資料夾。")
+    }
+    defer { free(parent) }
+    let parentDir = String(cString: parent)
+    for pid in matchingJuLingPids(parentDir: parentDir, extraExecutable: extraExecutable) {
         guard kill(pid, SIGTERM) == 0 || errno == ESRCH else { fail("無法關閉句翎，請先切換至其他輸入法。") }
-        for _ in 0..<50 where processPath(pid) == executable {
+        for _ in 0..<50 {
+            if kill(pid, 0) != 0 && errno == ESRCH { break }
             Thread.sleep(forTimeInterval: 0.1)
         }
-        if processPath(pid) == executable { fail("請先結束句翎再重試。") }
+        if kill(pid, 0) == 0 || errno != ESRCH {
+            fail("請先結束句翎再重試。")
+        }
     }
 }
 
@@ -58,10 +98,18 @@ let source = action == "build" ? URL(fileURLWithPath: "JuLing.app") :
     URL(fileURLWithPath: args[0]).deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent()
 guard source.lastPathComponent == "JuLing.app", source != target else { fail("安裝來源無效。") }
+let swappedOldExecutable: String? = {
+    guard let resolved = realpath(source.path, nil) else { return nil }
+    defer { free(resolved) }
+    return String(cString: resolved) + "/Contents/MacOS/JuLing"
+}()
 let flags = UInt32(exists ? RENAME_SWAP : RENAME_EXCL)
 guard renamex_np(source.path, target.path, flags) == 0 else {
     fail("無法替換句翎，\(String(cString: strerror(errno)))")
 }
+// 替換完成後再終止一次（含被 RENAME_SWAP 換至暫存路徑的舊版 vnode），
+// 避免 imklaunchagent 在替換空檔重生舊版執行檔導致版本不一致。
+if action == "install" { stopInputMethod(extraExecutable: swappedOldExecutable) }
 func terminateExactExecutables(_ paths: Set<String>) {
     let count = proc_listallpids(nil, 0)
     guard count > 0 else { return }

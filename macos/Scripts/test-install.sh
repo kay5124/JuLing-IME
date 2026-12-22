@@ -16,14 +16,23 @@ fi
 printf 'import Foundation\nThread.sleep(forTimeInterval: 15)\n' | swiftc - -o "$work/JuLing"
 cp "$work/JuLing" "$target/Contents/MacOS/JuLing"
 "$target/Contents/MacOS/JuLing" & old=$!
+leaked_dir="$JULING_INSTALL_DIR/.juling-install.LEAKED/JuLing.app/Contents/MacOS"
+mkdir -p "$leaked_dir"
+cp "$work/JuLing" "$leaked_dir/JuLing"
+"$leaked_dir/JuLing" & leaked=$!
 "$work/JuLing" & other=$!
 sleep 0.3
-kill -0 "$old" "$other"
+kill -0 "$old" "$leaked" "$other"
 bash "$scripts/install.sh" --app "$app"
 if kill -0 "$old" 2>/dev/null; then
     echo '舊版句翎未結束。' >&2
     exit 1
 fi
+if kill -0 "$leaked" 2>/dev/null; then
+    echo '被替換暫存路徑殘留的舊版句翎未結束。' >&2
+    exit 1
+fi
+rm -rf "$JULING_INSTALL_DIR/.juling-install.LEAKED"
 kill -0 "$other"
 kill "$other"
 codesign --verify --deep --strict "$target"
@@ -50,6 +59,7 @@ for swift_file in (macos / "Scripts").glob("*.swift"):
         assert "NSApplication.shared" in text, f"{swift_file.name} 呼叫 Carbon TIS API 前必須初始化 NSApplication.shared"
 replace_src = (macos / "Scripts/replace.swift").read_text(encoding="utf-8")
 assert "com.apple.IntlDataCache" in replace_src, "replace.swift 安裝時必須刷新使用者 IntlDataCache 避免系統設定不顯示新輸入法"
+assert "runningApplications(withBundleIdentifier:" in replace_src, "replace.swift 必須透過 NSRunningApplication 補抓已 unlink 的舊版 IMK 行程"
 print("macOS IMK 靜態結構檢查通過")
 PY
 echo '已驗證安裝、精確停止舊行程、保留同名程式、原地更新及卸載。'

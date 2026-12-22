@@ -97,7 +97,7 @@ struct Shortcut: Identifiable, Equatable {
 
     static let all = [
         Shortcut(title: "切換中文和英文", choices: [["⇧ Shift"]]),
-        Shortcut(title: "切換繁體和簡體", choices: [["⌃", "⇧", "G"]]),
+        Shortcut(title: "切換繁體和簡體", choices: [["⌥", "⇧", "G"]]),
         Shortcut(title: "切換半形和全形標點", choices: [["⇧", "空白鍵"]]),
         Shortcut(title: "輸入中文標點", choices: [["⌃", "標點"], ["⌥", "標點"]]),
         Shortcut(title: "叫出話術", choices: [["⌃", ";"], [";;"]]),

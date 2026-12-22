@@ -207,7 +207,7 @@ final class JuLingInputController: IMKInputController {
                 entry.state = checked ? .on : .off
                 entry.isEnabled = !secure
             }
-            item(1, "簡體輸出　⌃⇧G", engine.simplified)
+            item(1, "簡體輸出　⌥⇧G", engine.simplified)
             item(5, "目前\(engine.widthLabel)標點　⇧空白鍵")
             item(4, "自動選字", engine.autoSelect)
             item(8, "中英混打", engine.mixedInput)
@@ -231,7 +231,9 @@ final class JuLingInputController: IMKInputController {
         let entry = sender as? NSMenuItem ?? (sender as? NSDictionary)?[kIMKCommandMenuItemName] as? NSMenuItem
         guard let tag = entry?.tag, let client = client() else { return }
         switch tag {
-        case 1: engine.toggleSimplified()
+        case 1:
+            engine.toggleSimplified()
+            return render(client, status: engine.simplified ? "簡體" : "繁體")
         case 2, 6, 7:
             finish(client)
             launch(tag == 2 ? "--phrases" : tag == 6 ? "--settings" : "--check-update")
