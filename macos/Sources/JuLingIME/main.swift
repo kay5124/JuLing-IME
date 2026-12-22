@@ -1,13 +1,21 @@
 import Cocoa
-import CandidateUI
+import InputMethodKit
 import JuLingCore
 import JuLingModels
 import JuLingSettings
 
-/// 契約佔位入口（由包 1 完整實作 IMKServer 與雙模式啟動）。
-@main
-struct JuLingMain {
-    static func main() {
-        _ = JuLingCorePlaceholder.rustEngineVersion
+let tabs: [String: JuLingSettingsTab] = [
+    "--settings": .general, "--phrases": .library, "--diagnostics": .diagnostics,
+    "--about": .about, "--check-update": .about
+]
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    if let tab = CommandLine.arguments.dropFirst().compactMap({ tabs[$0] }).first {
+        app.setActivationPolicy(.regular)
+        JuLingSettingsLauncher.run(backend: JuLingSettingsBackend(), initialTab: tab)
+    } else {
+        let server = IMKServer(name: JuLingPaths.connectionName,
+                               bundleIdentifier: Bundle.main.bundleIdentifier ?? JuLingPaths.bundleIdentifier)
+        withExtendedLifetime(server) { app.run() }
     }
 }

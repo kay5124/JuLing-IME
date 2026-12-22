@@ -1,0 +1,192 @@
+import AppKit
+import XCTest
+@testable import JuLingCore
+import JuLingModels
+
+final class InputSessionTests: XCTestCase {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    var secure = false
+    lazy var backend = JuLingSettingsBackend(dataDirectory: directory)
+    lazy var engine = JuLingEngineClient(dataDirectory: directory)
+    lazy var session = InputSessionCoordinator(engine: engine, secureInputChecker: { [unowned self] in self.secure })
+
+    override func tearDownWithError() throws {
+        if FileManager.default.fileExists(atPath: directory.path) {
+            try FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    @discardableResult
+    func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) -> InputResult {
+        session.handle(keyCode: code, flags: flags, flagsChanged: false)
+    }
+
+    @discardableResult
+    func modifier(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) -> InputResult {
+        session.handle(keyCode: code, flags: flags, flagsChanged: true)
+    }
+
+    func testMapping() {
+        let letters: [UInt16] = [0,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6]
+        let numbers: [UInt16] = [29,18,19,20,21,23,22,26,28,25]
+        let keypad: [UInt16] = [82,83,84,85,86,87,88,89,91,92]
+        for (codes, base) in [(letters, 65), (numbers, 48), (keypad, 96)] {
+            for (i, code) in codes.enumerated() {
+                XCTAssertEqual(KeyMapper.map(code, [.shift, .control]), MappedKey(UInt16(base + i), true, true))
+            }
+        }
+        for (code, vk) in [27:189,24:187,33:219,30:221,42:220,41:186,39:222,43:188,47:190,
+                           44:191,50:192,49:32,36:13,76:13,48:9,51:8,117:46,53:27,123:37,
+                           124:39,125:40,126:38,116:33,121:34] {
+            XCTAssertEqual(KeyMapper.map(UInt16(code), [])?.vk, UInt16(vk))
+        }
+        XCTAssertNil(KeyMapper.map(0, .command))
+        XCTAssertNil(KeyMapper.map(0, .option))
+        XCTAssertNil(KeyMapper.map(255, []))
+    }
+
+    func testSecureInputDiscardsWithoutCommit() {
+        key(23)
+        key(38)
+        XCTAssertEqual(engine.preedit?.text, "ㄓㄨ")
+        modifier(56, .shift)
+        secure = true
+        let result = key(36)
+        XCTAssertFalse(result.handled)
+        XCTAssertTrue(result.discard)
+        XCTAssertNil(result.commit)
+        XCTAssertNil(engine.preedit)
+        XCTAssertTrue(engine.popupText().isEmpty)
+        XCTAssertFalse(modifier(60, .shift).handled)
+        XCTAssertFalse(key(41, [.control, .shift]).launchPhrases)
+        secure = false
+        modifier(56)
+        XCTAssertFalse(session.english)
+        key(23)
+        secure = true
+        XCTAssertNil(session.finish().commit)
+        XCTAssertNil(engine.preedit)
+    }
+
+    func testShiftAndShortcuts() throws {
+        modifier(60, .shift)
+        modifier(60)
+        XCTAssertTrue(session.english)
+        XCTAssertFalse(key(0).handled)
+        modifier(56, .shift)
+        modifier(56)
+        XCTAssertFalse(session.english)
+        modifier(56, .shift)
+        XCTAssertEqual(key(49, .shift).status, "全形")
+        modifier(56)
+        XCTAssertFalse(session.english)
+        modifier(56, .shift)
+        modifier(59, [.control, .shift])
+        modifier(59, .shift)
+        modifier(56)
+        modifier(56, .shift)
+        modifier(60, .shift)
+        modifier(56, .shift)
+        modifier(60)
+        XCTAssertFalse(session.english)
+        XCTAssertFalse(key(5, [.command, .shift, .control]).handled)
+        XCTAssertFalse(key(5, [.option, .shift, .control]).handled)
+        XCTAssertFalse(engine.simplified)
+        XCTAssertTrue(key(5, [.control, .shift]).handled)
+        for code: UInt16 in [23,38,44,49,14,38,34,22] { key(code) }
+        XCTAssertEqual(engine.preedit?.text, "中國")
+        XCTAssertEqual(engine.preedit?.selection, NSRange(location: 2, length: 0))
+        XCTAssertEqual(modifier(57, .capsLock).status, "全形 · 大寫")
+        XCTAssertEqual(engine.preedit?.text, "中國")
+        modifier(56, .shift)
+        modifier(56)
+        XCTAssertTrue(engine.englishSegment)
+        key(0)
+        XCTAssertEqual(key(36).commit, "中国a")
+        try backend.saveMixedInput(false)
+        engine.refreshMode()
+        for code: UInt16 in [23,38,44,49] { key(code) }
+        modifier(60, .shift)
+        XCTAssertEqual(modifier(60).commit, "中")
+        XCTAssertTrue(session.english)
+    }
+
+    func testGridMouseSelectionAndShiftCancellation() throws {
+        key(32)
+        key(21)
+        key(125)
+        key(124)
+        let grid = PopupViewParser.parse(engine.popupText())
+        XCTAssertTrue(grid.grid)
+        XCTAssertEqual(grid.rows.count, 27)
+        XCTAssertFalse(session.selectCandidate(-1).handled)
+        XCTAssertFalse(session.selectCandidate(27).handled)
+        let selected = try XCTUnwrap(grid.rows.dropFirst(18).first)
+        XCTAssertTrue(session.selectCandidate(18).handled)
+        XCTAssertEqual(engine.preedit?.text, selected.title)
+        XCTAssertEqual(session.finish().commit, selected.title)
+        modifier(56, .shift)
+        key(0, .shift)
+        modifier(56)
+        XCTAssertFalse(session.english)
+        XCTAssertFalse(engine.englishSegment)
+        XCTAssertEqual(engine.preedit?.text, "A")
+        modifier(60, .shift)
+        session.reset()
+        modifier(60)
+        XCTAssertFalse(session.english)
+    }
+
+    func testChangedLibraryInvalidatesImport() throws {
+        let file = directory.appendingPathComponent("share.txt")
+        _ = try backend.savePhrase(index: nil, code: "hi", title: "招呼", text: "早安", category: "", starred: false)
+        _ = try backend.exportPhrases(to: file, indices: [])
+        try backend.deletePhrases(indices: [0])
+        let plan = try backend.previewImportPhrases(from: file)
+        _ = try backend.savePhrase(index: nil, code: "bye", title: "結尾", text: "晚安", category: "", starred: true)
+        XCTAssertThrowsError(try backend.applyImport(token: plan.token))
+        XCTAssertThrowsError(try backend.applyImport(token: plan.token))
+        XCTAssertEqual(try backend.loadLibrary().entries.map(\.code), ["bye"])
+    }
+
+    func testSettingsAndPhrases() throws {
+        try backend.saveFullWidth(true)
+        try backend.saveAutoSelect(false)
+        try backend.savePrediction(false)
+        try backend.saveSimplified(true)
+        try backend.saveHorizontal(true)
+        try backend.saveMemoryEnabled(false)
+        try backend.clearMemory()
+        XCTAssertEqual(try backend.loadPreferences(), PreferencesSnapshot(
+            simplified: true, fullWidth: true, autoSelect: false, prediction: false,
+            horizontal: true, memoryEnabled: false))
+        let index = try backend.savePhrase(index: nil, code: "hi", title: "招呼", text: "您好",
+                                           category: "工作", starred: true)
+        XCTAssertEqual(try backend.loadLibrary().categories, ["工作"])
+        try backend.organizePhrases(indices: [index], category: nil, starred: false)
+        XCTAssertFalse(try backend.loadLibrary().entries[0].starred)
+        let file = directory.appendingPathComponent("share.txt")
+        XCTAssertEqual(try backend.exportPhrases(to: file, indices: []), 1)
+        try backend.deletePhrases(indices: [index])
+        let first = try backend.previewImportPhrases(from: file)
+        backend.cancelImport(token: first.token)
+        XCTAssertThrowsError(try backend.applyImport(token: first.token))
+        let plan = try backend.previewImportPhrases(from: file)
+        XCTAssertEqual(plan.added, 1)
+        try backend.applyImport(token: plan.token)
+        XCTAssertThrowsError(try backend.applyImport(token: plan.token))
+        XCTAssertTrue(key(41, .control).handled)
+        XCTAssertTrue(engine.popupText().contains("招呼"))
+        XCTAssertEqual(session.selectCandidate(0).commit, "您好")
+        key(41)
+        key(41)
+        XCTAssertTrue(engine.popupText().contains("招呼"))
+        secure = true
+        XCTAssertTrue(session.selectCandidate(0).discard)
+        secure = false
+        XCTAssertTrue(key(41, [.control, .shift]).launchPhrases)
+        let report = backend.runDiagnostics()
+        XCTAssertTrue(report.dataDirectoryWritable)
+        XCTAssertTrue(report.fileStatuses.contains { $0.name == "phrases.txt" && $0.exists })
+    }
+}

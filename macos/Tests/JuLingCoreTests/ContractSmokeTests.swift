@@ -13,6 +13,6 @@ final class ContractSmokeTests: XCTestCase {
     }
 
     func testFFILinksRustVersion() {
-        XCTAssertEqual(JuLingCorePlaceholder.rustEngineVersion, "0.7.10")
+        XCTAssertEqual(JuLingEngineClient.version, "0.7.10")
     }
 }

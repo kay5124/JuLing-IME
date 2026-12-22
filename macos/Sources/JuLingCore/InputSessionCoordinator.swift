@@ -1,0 +1,102 @@
+import AppKit
+import JuLingModels
+
+public struct InputResult {
+    public var handled = false
+    public var commit: String?
+    public var status: String?
+    public var launchPhrases = false
+    public var discard = false
+}
+
+public final class InputSessionCoordinator {
+    public let engine: JuLingEngineClient
+    public private(set) var english = false
+    private var tracker = ShiftToggleTracker()
+    private let secureInputChecker: () -> Bool
+
+    public init(engine: JuLingEngineClient, secureInputChecker: @escaping () -> Bool) {
+        self.engine = engine
+        self.secureInputChecker = secureInputChecker
+    }
+
+    public func reset() {
+        tracker.reset()
+        engine.clear()
+    }
+
+    private func discard() -> InputResult {
+        reset()
+        return InputResult(discard: true)
+    }
+
+    public func finish() -> InputResult {
+        guard !secureInputChecker() else { return discard() }
+        defer { reset() }
+        guard engine.preedit != nil else { return InputResult() }
+        let first = engine.press(13)
+        return InputResult(commit: first ?? engine.press(13))
+    }
+
+    public func toggleLanguage() -> InputResult {
+        let result = finish()
+        if !result.discard { english.toggle() }
+        return result
+    }
+
+    private func shiftReleased() -> InputResult {
+        if engine.preedit != nil, engine.mixedInput {
+            guard engine.wants(16) else { return InputResult() }
+            engine.press(16)
+            return InputResult(handled: true)
+        }
+        guard engine.preedit != nil || engine.canSwitchLanguage else { return InputResult() }
+        var result = toggleLanguage()
+        result.handled = !result.discard
+        return result
+    }
+
+    public func handle(keyCode: CGKeyCode, flags: NSEvent.ModifierFlags, flagsChanged: Bool,
+                       repeating: Bool = false) -> InputResult {
+        guard !secureInputChecker() else { return discard() }
+        let caps = flags.contains(.capsLock)
+        if flagsChanged {
+            if tracker.flagsChanged(keyCode, flags) { return shiftReleased() }
+            if keyCode == 57 {
+                return InputResult(status: engine.widthLabel + (caps ? " · 大寫" : ""))
+            }
+            return InputResult()
+        }
+        tracker.keyDown()
+        guard let k = KeyMapper.map(keyCode, flags) else { return InputResult() }
+        if k.ctrl && k.shift && k.vk == 0xBA {
+            return InputResult(handled: true, launchPhrases: !repeating)
+        }
+        if k.ctrl && k.shift && k.vk == 71 {
+            if !repeating { engine.toggleSimplified() }
+            return InputResult(handled: true)
+        }
+        if k.shift && !k.ctrl && k.vk == 32 {
+            if !repeating { engine.toggleWidth() }
+            return InputResult(handled: true, status: engine.widthLabel + (caps ? " · 大寫" : ""))
+        }
+        guard !english, engine.wants(k.vk, shift: k.shift, ctrl: k.ctrl) else { return InputResult() }
+        if repeating && (k.vk == 13 || k.vk == 0xBA) { return InputResult(handled: true) }
+        return InputResult(handled: true, commit: engine.press(k.vk, shift: k.shift, ctrl: k.ctrl))
+    }
+
+    public func selectCandidate(_ index: Int) -> InputResult {
+        guard !secureInputChecker() else { return discard() }
+        let model = PopupViewParser.parse(engine.popupText(), horizontal: engine.horizontal)
+        guard model.rows.indices.contains(index) else { return InputResult() }
+        tracker.keyDown()
+        if model.passive { engine.press(9) }
+        if model.grid, let group = model.selectedGroup {
+            let steps = index / CandidateViewModel.groupLength - group
+            for _ in 0..<abs(steps) { engine.press(9, shift: steps < 0) }
+        }
+        let vk = UInt16(49 + index % CandidateViewModel.groupLength)
+        guard engine.wants(vk) else { return InputResult() }
+        return InputResult(handled: true, commit: engine.press(vk))
+    }
+}
