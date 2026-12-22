@@ -533,9 +533,86 @@ final class SystemViewModelTests: XCTestCase {
             let status = UpdateStatus(state: model.state)
             XCTAssertEqual(status.title, title)
             XCTAssertTrue(status.detail.contains(detail))
-            model.openDownloadedUpdate()
-            let opened = backend.calls.contains("open JuLing-IME-macOS.dmg")
-            XCTAssertEqual(opened, title.hasPrefix("有新版本"))
+            await model.installDownloadedUpdate()
+            let installed = backend.calls.contains("install JuLing-IME-macOS.dmg")
+            XCTAssertEqual(installed, title.hasPrefix("有新版本"))
         }
+    }
+
+    private func modelWithUpdate(_ backend: MockSettingsBackend) async -> UpdateViewModel {
+        backend.outcome = .updateAvailable(
+            tag: "v0.8.0", downloadedDMGPath: URL(fileURLWithPath: "/tmp/JuLing-IME-macOS.dmg")
+        )
+        let model = UpdateViewModel(backend: backend)
+        await model.check()
+        backend.forgetCalls()
+        return model
+    }
+
+    func testUnsavedPhraseBlocksInstall() async {
+        let backend = MockSettingsBackend()
+        backend.outcome = .updateAvailable(
+            tag: "v0.8.0", downloadedDMGPath: URL(fileURLWithPath: "/tmp/JuLing-IME-macOS.dmg")
+        )
+        let controller = SettingsWindowController(
+            backend: backend, initialTab: .about, dialogs: MockFileDialogs()
+        )
+        let model = controller.model.update
+        await model.check()
+        backend.forgetCalls()
+        controller.model.library.draft.title = "改到一半"
+        let before = model.state
+
+        await model.installDownloadedUpdate()
+
+        XCTAssertEqual(model.state, before)
+        XCTAssertEqual(backend.calls, [])
+        XCTAssertEqual(controller.model.tab, .library)
+        XCTAssertEqual(controller.model.library.prompt, .unsaved(.closeWindow))
+    }
+
+    func testInstallRunsInOrderAndCannotBeRepeated() async {
+        let backend = MockSettingsBackend()
+        let model = await modelWithUpdate(backend)
+        var steps: [String] = []
+        model.confirmBeforeInstall = {
+            steps.append("confirm")
+            return true
+        }
+        backend.whileInstalling = { [weak model] in
+            guard let model else { return XCTFail("model 已釋放") }
+            XCTAssertEqual(model.state, .installing(tag: "v0.8.0"))
+            let status = UpdateStatus(state: model.state)
+            XCTAssertEqual(status.title, "正在安裝 v0.8.0")
+            XCTAssertTrue(status.detail.contains("自動重新開啟"))
+            await model.installDownloadedUpdate()
+            await model.check()
+            steps.append("install")
+        }
+        model.onInstalled = { steps.append("installed") }
+
+        await model.installDownloadedUpdate()
+
+        XCTAssertEqual(steps, ["confirm", "install", "installed"])
+        XCTAssertEqual(backend.calls, ["install JuLing-IME-macOS.dmg"])
+        XCTAssertTrue(model.isInstalling)
+    }
+
+    func testFailedInstallShowsReasonAndAllowsRetry() async {
+        let backend = MockSettingsBackend()
+        backend.installFailure = JuLingBackendError("簽章不符")
+        let model = await modelWithUpdate(backend)
+        model.onInstalled = { XCTFail("安裝失敗不應重開") }
+
+        await model.installDownloadedUpdate()
+
+        XCTAssertEqual(model.state, .finished(.failed(message: "簽章不符")))
+        let status = UpdateStatus(state: model.state, failureTitle: model.failureTitle)
+        XCTAssertEqual(status.title, "沒有安裝成功")
+        XCTAssertEqual(status.detail, "簽章不符")
+
+        backend.outcome = .failed(message: "連不上網路")
+        await model.check()
+        XCTAssertNil(model.failureTitle)
     }
 }

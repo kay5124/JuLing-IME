@@ -89,6 +89,98 @@ final class SettingsWindowTests: XCTestCase {
         }
     }
 
+    func testReleasedLockCanBeAcquiredAgain() {
+        let path = NSTemporaryDirectory() + "juling-lock-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        guard case .acquired(let first) = SettingsInstanceLock.acquire(at: path) else {
+            return XCTFail("第一個行程應取得鎖")
+        }
+        first.release()
+        guard case .acquired(let second) = SettingsInstanceLock.acquire(at: path) else {
+            return XCTFail("放開後應可立刻重新取得")
+        }
+        // 第二次 release 不可關到已被 second 重用的同號 descriptor。
+        first.release()
+        withExtendedLifetime(second) {
+            guard case .heldByAnother = SettingsInstanceLock.acquire(at: path) else {
+                return XCTFail("重複放開不應影響新的持有者")
+            }
+        }
+        second.release()
+        second.release()
+    }
+
+    private func makeInstallingApp(
+        _ backend: MockSettingsBackend, lockPath: String, terminate: @escaping () -> Void
+    ) async throws -> (SettingsAppDelegate, SettingsWindowController) {
+        backend.outcome = .updateAvailable(
+            tag: "v0.8.0", downloadedDMGPath: URL(fileURLWithPath: "/tmp/JuLing-IME-macOS.dmg")
+        )
+        guard case .acquired(let lock) = SettingsInstanceLock.acquire(at: lockPath) else {
+            throw JuLingBackendError("測試鎖取得失敗")
+        }
+        let controller = makeController(.about, backend)
+        let delegate = SettingsAppDelegate(
+            controller: controller, backend: backend, lock: lock,
+            checksForUpdates: false, terminate: terminate
+        )
+        await controller.model.update.check()
+        backend.forgetCalls()
+        return (delegate, controller)
+    }
+
+    func testInstallReleasesLockBeforeRelaunchThenTerminates() async throws {
+        _ = NSApplication.shared
+        let path = NSTemporaryDirectory() + "juling-lock-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let backend = MockSettingsBackend()
+        var terminations = 0
+        var lockWasFree = false
+        backend.whileRelaunching = {
+            if case .acquired = SettingsInstanceLock.acquire(at: path) { lockWasFree = true }
+        }
+        let (delegate, controller) = try await makeInstallingApp(
+            backend, lockPath: path, terminate: { terminations += 1 }
+        )
+        backend.whileInstalling = {
+            controller.model.tab = .library
+            XCTAssertEqual(controller.model.tab, .about)
+            XCTAssertFalse(controller.confirmClose())
+        }
+
+        await controller.model.update.installDownloadedUpdate()
+
+        XCTAssertEqual(backend.calls, ["install JuLing-IME-macOS.dmg", "relaunch about"])
+        XCTAssertTrue(lockWasFree)
+        XCTAssertEqual(terminations, 1)
+        controller.model.library.draft.title = "改到一半"
+        XCTAssertEqual(delegate.applicationShouldTerminate(NSApp), .terminateNow)
+    }
+
+    func testFailedRelaunchKeepsTheLockAndShowsReason() async throws {
+        let path = NSTemporaryDirectory() + "juling-lock-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let backend = MockSettingsBackend()
+        backend.relaunchFailure = JuLingBackendError("找不到新版")
+        let (delegate, controller) = try await makeInstallingApp(
+            backend, lockPath: path, terminate: { XCTFail("重開失敗不應結束") }
+        )
+
+        await controller.model.update.installDownloadedUpdate()
+
+        XCTAssertEqual(controller.model.update.failureTitle, "已安裝，但沒有重新開啟")
+        guard case .finished(.failed(let message)) = controller.model.update.state else {
+            return XCTFail("應顯示失敗狀態")
+        }
+        XCTAssertTrue(message.contains("找不到新版"))
+        withExtendedLifetime(delegate) {
+            guard case .heldByAnother = SettingsInstanceLock.acquire(at: path) else {
+                return XCTFail("舊行程仍在，單一實例鎖應拿回")
+            }
+        }
+        XCTAssertTrue(controller.confirmClose())
+    }
+
     /// 只在設定 `JULING_SNAPSHOT_DIR` 時輸出圖檔，供人工檢查畫面；視窗不會出現在桌面上。
     func testWriteSnapshots() async throws {
         let directory = try Snapshot.directory()
@@ -125,6 +217,10 @@ final class SettingsWindowTests: XCTestCase {
                 $0.diagnostics.refresh()
             }),
             ("about-min", .about, SettingsWindowController.minimumSize, { await $0.update.check() }),
+            ("about-installing-min", .about, SettingsWindowController.minimumSize, { model in
+                await model.update.check()
+                Task { await model.update.installDownloadedUpdate() }
+            }),
         ]
         let appearances: [(String, NSAppearance.Name, Bool)] = [
             ("light", .aqua, false), ("dark", .darkAqua, false),
@@ -145,6 +241,7 @@ final class SettingsWindowTests: XCTestCase {
             for (name, tab, size, prepare) in shots {
                 let backend = MockSettingsBackend()
                 backend.outcome = .updateAvailable(tag: "v0.8.0", downloadedDMGPath: dmg)
+                backend.whileInstalling = { try? await Task.sleep(nanoseconds: 1_000_000_000) }
                 let controller = makeController(tab, backend)
                 let window = try XCTUnwrap(controller.window)
                 window.appearance = NSAppearance(named: appearance)

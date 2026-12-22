@@ -24,6 +24,7 @@ public enum JuLingSettingsLauncher {
         app.setActivationPolicy(.regular)
         let delegate = SettingsAppDelegate(
             controller: SettingsWindowController(backend: backend, initialTab: initialTab),
+            backend: backend,
             lock: lock,
             checksForUpdates: CommandLine.arguments.contains("--check-update")
         )

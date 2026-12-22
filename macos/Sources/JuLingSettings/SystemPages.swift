@@ -166,17 +166,20 @@ struct AboutPage: View {
             .padding(.vertical, 4)
 
             VStack(alignment: .leading, spacing: 12) {
-                UpdateStatus(state: model.state)
+                UpdateStatus(state: model.state, failureTitle: model.failureTitle)
                 HStack(spacing: 8) {
-                    if case .finished(.updateAvailable) = model.state {
-                        Button("開啟已驗證的安裝映像檔", action: model.openDownloadedUpdate)
-                            .brandButton(.primary)
+                    if isUpdateReady || model.isInstalling {
+                        Button(model.isInstalling ? "安裝中…" : "立即安裝更新") {
+                            Task { await model.installDownloadedUpdate() }
+                        }
+                        .brandButton(.primary)
+                        .disabled(model.isInstalling)
                     }
                     Button(model.state == .checking ? "檢查中…" : "立即檢查更新") {
                         Task { await model.check() }
                     }
-                    .brandButton(isUpdateReady ? .secondary : .primary)
-                    .disabled(model.state == .checking)
+                    .brandButton(isUpdateReady || model.isInstalling ? .secondary : .primary)
+                    .disabled(model.state == .checking || model.isInstalling)
                 }
             }
             .font(Theme.body)
@@ -212,10 +215,11 @@ struct AboutPage: View {
 
 struct UpdateStatus: View {
     let state: UpdateViewModel.State
+    var failureTitle: String?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            if state == .checking {
+            if isBusy {
                 ProgressView().controlSize(.small)
             } else {
                 Image(systemName: symbol).foregroundStyle(color)
@@ -235,10 +239,11 @@ struct UpdateStatus: View {
         switch state {
         case .idle: return "軟體更新"
         case .checking: return "正在檢查有沒有新版本"
+        case .installing(let tag): return "正在安裝 \(tag)"
         case .finished(.upToDate): return "已經是最新版本"
         case .finished(.updateAvailable(let tag, _)): return "有新版本 \(tag)"
         case .finished(.deferred): return "先不更新"
-        case .finished(.failed): return "沒有檢查成功"
+        case .finished(.failed): return failureTitle ?? "沒有檢查成功"
         }
     }
 
@@ -246,19 +251,28 @@ struct UpdateStatus: View {
         switch state {
         case .idle: return "檢查時會連上網路，不會自動安裝。"
         case .checking: return "請稍候，下載和驗證可能需要一點時間。"
+        case .installing: return "正在原地更新句翎注音，完成後會自動重新開啟設定視窗。"
         case .finished(.upToDate(let version)): return "目前使用的是 \(version)。"
-        case .finished(.updateAvailable): return "安裝檔已下載，也確認過是句翎發行的。開啟後照畫面安裝。"
+        case .finished(.updateAvailable):
+            return "安裝檔已下載並通過簽章驗證。按「立即安裝更新」會自動完成安裝並重新開啟設定。"
         case .finished(.deferred(let message)), .finished(.failed(let message)): return message
         }
     }
 
     private var symbol: String {
         switch state {
-        case .idle, .checking: return "arrow.triangle.2.circlepath"
+        case .idle, .checking, .installing: return "arrow.triangle.2.circlepath"
         case .finished(.upToDate): return "checkmark.circle.fill"
         case .finished(.updateAvailable): return "arrow.down.circle.fill"
         case .finished(.deferred): return "clock.fill"
         case .finished(.failed): return "exclamationmark.triangle.fill"
+        }
+    }
+
+    private var isBusy: Bool {
+        switch state {
+        case .checking, .installing: return true
+        default: return false
         }
     }
 

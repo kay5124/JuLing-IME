@@ -12,6 +12,10 @@ final class MockSettingsBackend: SettingsBackendProtocol {
     var failure: JuLingBackendError?
     var preview = ImportPreviewModel(added: 3, skipped: 2, token: "token-1")
     var outcome = UpdateCheckOutcome.upToDate(currentVersion: "0.7.10")
+    var installFailure: JuLingBackendError?
+    var relaunchFailure: JuLingBackendError?
+    var whileInstalling: (@MainActor () async -> Void)?
+    var whileRelaunching: (() -> Void)?
     private(set) var calls: [String] = []
 
     init(entries: [PhraseEntryModel] = MockSettingsBackend.samples) {
@@ -141,6 +145,16 @@ final class MockSettingsBackend: SettingsBackendProtocol {
     func checkForUpdates() async -> UpdateCheckOutcome {
         calls.append("checkForUpdates")
         return outcome
+    }
+    func installDownloadedUpdate(_ dmgURL: URL) async throws {
+        calls.append("install \(dmgURL.lastPathComponent)")
+        await whileInstalling?()
+        if let installFailure { throw installFailure }
+    }
+    func relaunchInstalledApp(tab: JuLingSettingsTab) throws {
+        calls.append("relaunch \(tab.rawValue)")
+        whileRelaunching?()
+        if let relaunchFailure { throw relaunchFailure }
     }
     func openInFinder(_ url: URL) { calls.append("finder \(url.path)") }
     func openDownloadedUpdate(_ dmgURL: URL) { calls.append("open \(dmgURL.lastPathComponent)") }

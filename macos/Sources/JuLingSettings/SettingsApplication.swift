@@ -30,11 +30,22 @@ final class SettingsInstanceLock {
         case unavailable
     }
 
-    private let descriptor: Int32
+    let path: String
+    private var descriptor: Int32
 
-    private init(descriptor: Int32) { self.descriptor = descriptor }
+    private init(descriptor: Int32, path: String) {
+        self.descriptor = descriptor
+        self.path = path
+    }
 
-    deinit { close(descriptor) }
+    deinit { release() }
+
+    /// 重開新版前要先放開，新行程才拿得到鎖。可重複呼叫。
+    func release() {
+        guard descriptor >= 0 else { return }
+        close(descriptor)
+        descriptor = -1
+    }
 
     static var defaultPath: String {
         NSTemporaryDirectory() + "com.juling.ime.settings.lock"
@@ -44,7 +55,7 @@ final class SettingsInstanceLock {
         let descriptor = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else { return .unavailable }
         if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
-            return .acquired(SettingsInstanceLock(descriptor: descriptor))
+            return .acquired(SettingsInstanceLock(descriptor: descriptor, path: path))
         }
         let isHeld = errno == EWOULDBLOCK
         close(descriptor)
@@ -55,13 +66,45 @@ final class SettingsInstanceLock {
 @MainActor
 final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
     private let controller: SettingsWindowController
-    private let lock: SettingsInstanceLock?
+    private var lock: SettingsInstanceLock?
     private let checksForUpdates: Bool
+    private let terminate: () -> Void
+    private var isRelaunchingAfterUpdate = false
 
-    init(controller: SettingsWindowController, lock: SettingsInstanceLock?, checksForUpdates: Bool) {
+    init(
+        controller: SettingsWindowController,
+        backend: any SettingsBackendProtocol,
+        lock: SettingsInstanceLock?,
+        checksForUpdates: Bool,
+        terminate: @escaping () -> Void = { NSApp.terminate(nil) }
+    ) {
         self.controller = controller
         self.lock = lock
         self.checksForUpdates = checksForUpdates
+        self.terminate = terminate
+        super.init()
+        controller.model.update.onInstalled = { [weak self] in
+            try self?.prepareAndRelaunchAfterUpdate(backend: backend, tab: .about)
+        }
+    }
+
+    func prepareAndRelaunchAfterUpdate(
+        backend: any SettingsBackendProtocol, tab: JuLingSettingsTab
+    ) throws {
+        isRelaunchingAfterUpdate = true
+        let lockPath = lock?.path
+        lock?.release()
+        do {
+            try backend.relaunchInstalledApp(tab: tab)
+        } catch {
+            isRelaunchingAfterUpdate = false
+            // 舊行程繼續開著，要把單一實例鎖拿回來。
+            if let lockPath, case .acquired(let again) = SettingsInstanceLock.acquire(at: lockPath) {
+                lock = again
+            }
+            throw error
+        }
+        terminate()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -90,6 +133,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if isRelaunchingAfterUpdate { return .terminateNow }
         guard controller.window?.isVisible == true else { return .terminateNow }
         return controller.confirmClose() ? .terminateNow : .terminateCancel
     }

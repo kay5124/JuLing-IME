@@ -39,6 +39,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.center()
         window.delegate = self
         model.library.onCloseConfirmed = { [weak window] in window?.close() }
+        model.update.confirmBeforeInstall = { [weak self] in self?.confirmClose() ?? false }
     }
 
     @available(*, unavailable)
@@ -61,6 +62,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     /// 話術寫到一半時先帶到話術庫問要不要儲存。
     func confirmClose() -> Bool {
+        // 安裝途中關掉行程，新版就不會重開。
+        if model.update.isInstalling { return false }
         if model.library.canCloseNow() { return true }
         model.tab = .library
         return false

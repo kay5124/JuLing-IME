@@ -4,7 +4,10 @@ import SwiftUI
 
 @MainActor
 final class SettingsModel: ObservableObject {
-    @Published var tab: JuLingSettingsTab
+    @Published var tab: JuLingSettingsTab {
+        // 安裝完成會直接重開，途中改的話術會遺失，所以停在關於頁。
+        didSet { if update.isInstalling, tab != .about { tab = .about } }
+    }
 
     let preferences: PreferencesViewModel
     let library: LibraryViewModel
