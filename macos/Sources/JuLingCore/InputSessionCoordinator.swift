@@ -6,7 +6,6 @@ public struct InputResult {
     public var commit: String?
     public var status: String?
     public var launchPhrases = false
-    public var discard = false
 }
 
 public final class InputSessionCoordinator {
@@ -14,6 +13,7 @@ public final class InputSessionCoordinator {
     public private(set) var english = false
     private var tracker = ShiftToggleTracker()
     private let secureInputChecker: () -> Bool
+    private var secureWhileTyping = false
 
     public init(engine: JuLingEngineClient, secureInputChecker: @escaping () -> Bool) {
         self.engine = engine
@@ -25,13 +25,23 @@ public final class InputSessionCoordinator {
         engine.clear()
     }
 
-    private func discard() -> InputResult {
-        reset()
-        return InputResult(discard: true)
+    /// 安全輸入是全系統共用的狀態，背景瀏覽器停在密碼欄也會打開，不代表使用者正在打密碼。
+    /// 真正的密碼欄由 macOS 換成英文鍵盤，按鍵不會進到這裡，所以只停止學習，不中斷組字。
+    private func noteSecureInput() {
+        secureWhileTyping = secureInputChecker()
+        engine.setPrivate(secureWhileTyping)
+    }
+
+    /// 離開輸入框。安全輸入在最後一鍵之後才打開，多半是正要進密碼欄，回傳 nil 表示不可送字。
+    public func leave() -> InputResult? {
+        guard secureWhileTyping || !secureInputChecker() else {
+            reset()
+            return nil
+        }
+        return finish()
     }
 
     public func finish() -> InputResult {
-        guard !secureInputChecker() else { return discard() }
         defer { reset() }
         guard engine.preedit != nil else { return InputResult() }
         let first = engine.press(13)
@@ -40,7 +50,7 @@ public final class InputSessionCoordinator {
 
     public func toggleLanguage() -> InputResult {
         let result = finish()
-        if !result.discard { english.toggle() }
+        english.toggle()
         return result
     }
 
@@ -52,16 +62,14 @@ public final class InputSessionCoordinator {
         }
         guard engine.preedit != nil || engine.canSwitchLanguage else { return InputResult() }
         var result = toggleLanguage()
-        result.handled = !result.discard
-        if result.handled {
-            result.status = english ? "英" : "中"
-        }
+        result.handled = true
+        result.status = english ? "英" : "中"
         return result
     }
 
     public func handle(keyCode: CGKeyCode, flags: NSEvent.ModifierFlags, flagsChanged: Bool,
                        repeating: Bool = false) -> InputResult {
-        guard !secureInputChecker() else { return discard() }
+        noteSecureInput()
         let caps = flags.contains(.capsLock)
         if flagsChanged {
             let capsChanged = tracker.capsLockChanged(keyCode, flags)
@@ -111,7 +119,7 @@ public final class InputSessionCoordinator {
     }
 
     public func selectCandidate(_ index: Int) -> InputResult {
-        guard !secureInputChecker() else { return discard() }
+        noteSecureInput()
         let model = PopupViewParser.parse(engine.popupText(), horizontal: engine.horizontal)
         guard model.rows.indices.contains(index) else { return InputResult() }
         tracker.keyDown()

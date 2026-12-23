@@ -105,6 +105,7 @@ pub struct Engine {
     phrases: Option<Picker>,
     notice: Option<String>,
     writer: Option<memory::Writer>,
+    private: bool,
 }
 
 impl Engine {
@@ -145,7 +146,13 @@ impl Engine {
             phrases: None,
             notice,
             writer: None,
+            private: false,
         }
+    }
+
+    /// 私密期間打過的句子整句都不學，直到這句送出或清掉。
+    pub fn set_private(&mut self, private: bool) {
+        self.private = private || (self.private && !self.composition.is_empty());
     }
 
     pub fn wants(&self, vk: u16, shift: bool, ctrl: bool) -> bool {
@@ -304,6 +311,7 @@ impl Engine {
         self.english_segment = false;
         self.phrases = None;
         self.notice = None;
+        self.private = false;
     }
 
     pub fn view(&self) -> String {
@@ -565,11 +573,13 @@ impl Engine {
             self.composition.finish_syllable(0);
         }
         let mut text = self.composition.display();
-        if let Some(update) = self.composition.learn() {
-            if let Some(writer) = &mut self.writer {
-                writer.send(&self.dir, update);
-            } else {
-                let _ = update.save(&self.dir);
+        if !self.private {
+            if let Some(update) = self.composition.learn() {
+                if let Some(writer) = &mut self.writer {
+                    writer.send(&self.dir, update);
+                } else {
+                    let _ = update.save(&self.dir);
+                }
             }
         }
         if let Some(punctuation) = punctuation {

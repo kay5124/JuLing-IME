@@ -30,6 +30,8 @@ public final class JuLingEngineClient {
 
     deinit { juling_engine_free(handle) }
 
+    public func setPrivate(_ value: Bool) { juling_engine_set_private(handle, value) }
+
     public func wants(_ vk: UInt16, shift: Bool = false, ctrl: Bool = false) -> Bool {
         juling_engine_wants(handle, vk, shift, ctrl)
     }

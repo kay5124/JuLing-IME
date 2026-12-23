@@ -269,6 +269,28 @@ fn memory_ranks_committed_choices_across_engines_only() {
 }
 
 #[test]
+fn memory_skips_every_sentence_touched_while_private() {
+    let dir = DataDir::new();
+    let mut a = dir.engine();
+    a.set_private(true);
+    type_keys(&mut a, "su3");
+    key(&mut a, DOWN);
+    select_popup_text(&mut a, "妳");
+    a.set_private(false);
+    type_keys(&mut a, "cl3");
+    assert_eq!(key(&mut a, ENTER).as_deref(), Some("妳好"));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    a.set_private(false);
+    type_keys(&mut a, "su3");
+    key(&mut a, DOWN);
+    select_popup_text(&mut a, "妳");
+    assert_eq!(key(&mut a, ENTER).as_deref(), Some("妳"));
+    assert!(fs::read_to_string(dir.0.join("selection-memory.txt"))
+        .unwrap()
+        .contains('妳'));
+}
+
+#[test]
 fn memory_clear_and_disable_protect_against_old_windows() {
     for disable in [true, false] {
         let dir = DataDir::new();

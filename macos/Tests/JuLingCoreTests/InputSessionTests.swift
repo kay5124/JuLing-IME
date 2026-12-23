@@ -98,27 +98,34 @@ final class InputSessionTests: XCTestCase {
         for code: UInt16 in [115, 83, 65, 117] { XCTAssertFalse(key(code).handled) }
     }
 
-    func testSecureInputDiscardsWithoutCommit() {
-        key(23)
-        key(38)
-        XCTAssertEqual(engine.preedit?.text, "ㄓㄨ")
+    /// 背景瀏覽器停在密碼欄時，全系統都會進入安全輸入；使用者在別的程式打的字不能因此消失。
+    func testSecureInputFromAnotherProgramKeepsMixedSentence() {
+        for code: UInt16 in [23, 38, 44, 49] { XCTAssertTrue(key(code).handled) }
+        secure = true
         modifier(56, .shift)
-        secure = true
-        let result = key(36)
-        XCTAssertFalse(result.handled)
-        XCTAssertTrue(result.discard)
-        XCTAssertNil(result.commit)
-        XCTAssertNil(engine.preedit)
-        XCTAssertTrue(engine.popupText().isEmpty)
-        XCTAssertFalse(modifier(60, .shift).handled)
-        XCTAssertFalse(key(41, [.control, .shift]).launchPhrases)
+        XCTAssertTrue(modifier(56).handled)
+        XCTAssertTrue(engine.englishSegment)
+        for code: UInt16 in [0, 11] { XCTAssertTrue(key(code).handled) }
         secure = false
+        modifier(56, .shift)
         modifier(56)
-        XCTAssertFalse(session.english)
-        key(23)
         secure = true
-        XCTAssertNil(session.finish().commit)
+        for code: UInt16 in [14, 38, 34, 22] { XCTAssertTrue(key(code).handled) }
+        XCTAssertEqual(engine.preedit?.text, "中ab國")
+        XCTAssertFalse(session.english)
+        XCTAssertEqual(key(36).commit, "中ab國")
+        for code: UInt16 in [23, 38, 44, 49] { key(code) }
+        XCTAssertEqual(session.leave()?.commit, "中")
+    }
+
+    func testMovingIntoPasswordFieldNeverCommits() {
+        for code: UInt16 in [23, 38, 44, 49] { key(code) }
+        secure = true
+        XCTAssertNil(session.leave())
         XCTAssertNil(engine.preedit)
+        secure = false
+        for code: UInt16 in [23, 38, 44, 49] { key(code) }
+        XCTAssertEqual(session.leave()?.commit, "中")
     }
 
     func testShiftAndShortcuts() throws {
@@ -244,7 +251,7 @@ final class InputSessionTests: XCTestCase {
         key(41)
         XCTAssertTrue(engine.popupText().contains("招呼"))
         secure = true
-        XCTAssertTrue(session.selectCandidate(0).discard)
+        XCTAssertEqual(session.selectCandidate(0).commit, "您好")
         secure = false
         XCTAssertTrue(key(41, [.control, .shift]).launchPhrases)
         let report = backend.runDiagnostics()

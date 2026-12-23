@@ -50,6 +50,7 @@ bool juling_is_zhuyin_tone_pair(uint16_t previous_vk, uint16_t next_vk);
 JuLingEngine *juling_engine_new(const char *dir_utf8);
 void juling_engine_free(JuLingEngine *engine);
 void juling_engine_start_memory_writer(JuLingEngine *engine);
+void juling_engine_set_private(JuLingEngine *engine, bool is_private);
 
 bool juling_engine_wants(const JuLingEngine *engine, uint16_t vk, bool shift, bool ctrl);
 bool juling_engine_can_switch_language(const JuLingEngine *engine);

@@ -7,11 +7,8 @@ import JuLingModels
 
 @objc(JuLingInputController)
 final class JuLingInputController: IMKInputController {
-    var secureInputChecker: () -> Bool = { IsSecureEventInputEnabled() }
     private let engine = JuLingEngineClient()
-    private lazy var session = InputSessionCoordinator(engine: engine) { [weak self] in
-        self?.secureInputChecker() ?? true
-    }
+    private lazy var session = InputSessionCoordinator(engine: engine) { IsSecureEventInputEnabled() }
     private var epoch: UInt64 = 0
     private var marked = false
     private var active = false
@@ -33,7 +30,7 @@ final class JuLingInputController: IMKInputController {
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         MainActor.assumeIsolated {
-            guard !secureInputChecker(), let event, let client = textClient(sender) else {
+            guard let event, let client = textClient(sender) else {
                 discard()
                 return false
             }
@@ -55,17 +52,12 @@ final class JuLingInputController: IMKInputController {
             )
             observing = true
         }
-        if secureInputChecker() {
-            MainActor.assumeIsolated { discard() }
-        } else {
-            engine.refreshMode()
-        }
+        engine.refreshMode()
     }
 
     @objc private func settingsChanged(_ notification: Notification) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            guard !self.secureInputChecker() else { return self.discard() }
             self.engine.refreshMode()
             if self.active, let client = self.client(), self.marked || !self.engine.popupText().isEmpty {
                 self.render(client)
@@ -75,8 +67,9 @@ final class JuLingInputController: IMKInputController {
 
     override func commitComposition(_ sender: Any!) {
         MainActor.assumeIsolated {
-            guard let client = textClient(sender) else { return discard() }
-            finish(client)
+            guard let client = textClient(sender), let result = session.leave() else { return discard() }
+            replaceMarkedText(result.commit, client)
+            hide()
         }
     }
 
@@ -109,9 +102,7 @@ final class JuLingInputController: IMKInputController {
     }
 
     @MainActor private func finish(_ client: IMKTextInput) {
-        let result = session.finish()
-        if result.discard || secureInputChecker() { return discard() }
-        replaceMarkedText(result.commit, client)
+        replaceMarkedText(session.finish().commit, client)
         hide()
     }
 
@@ -126,7 +117,6 @@ final class JuLingInputController: IMKInputController {
     }
 
     @MainActor private func apply(_ result: InputResult, _ client: IMKTextInput) {
-        guard !result.discard, !secureInputChecker() else { return discard() }
         if result.launchPhrases {
             finish(client)
             launch("--phrases")
@@ -137,7 +127,6 @@ final class JuLingInputController: IMKInputController {
     }
 
     @MainActor private func render(_ client: IMKTextInput, status: String? = nil) {
-        guard !secureInputChecker() else { return discard() }
         epoch &+= 1
         if let preedit = engine.preedit {
             marked = true
@@ -168,7 +157,6 @@ final class JuLingInputController: IMKInputController {
         guard rect.origin.x.isFinite, rect.origin.y.isFinite, rect.size.height.isFinite,
               rect.size.width.isFinite, rect.size.height > 0, rect.origin != .zero,
               NSScreen.screens.contains(where: { $0.frame.contains(rect.origin) }) else { return panel.hide() }
-        guard !secureInputChecker() else { return discard() }
         var view = PopupViewParser.parse(text, horizontal: engine.horizontal)
         if let status { view.status = status }
         panel.show(viewModel: view, anchorRect: rect)
@@ -176,7 +164,6 @@ final class JuLingInputController: IMKInputController {
             let generation = epoch
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in
                 guard let self, self.epoch == generation else { return }
-                guard !self.secureInputChecker() else { return self.discard() }
                 if self.engine.popupText().isEmpty { self.hide() }
                 else if let current = self.client() { self.render(current) }
             }
@@ -184,7 +171,7 @@ final class JuLingInputController: IMKInputController {
     }
 
     @MainActor private func launch(_ argument: String) {
-        guard !secureInputChecker(), let url = Bundle.main.executableURL else { return }
+        guard let url = Bundle.main.executableURL else { return }
         let task = Process()
         task.executableURL = url
         task.arguments = [argument]
@@ -197,19 +184,11 @@ final class JuLingInputController: IMKInputController {
         MainActor.assumeIsolated {
             let menu = NSMenu()
             menu.autoenablesItems = false
-            let secure = secureInputChecker()
-            if secure {
-                discard()
-                menu.addItem(withTitle: "目前為安全輸入模式，輸入法已暫停", action: nil, keyEquivalent: "").isEnabled = false
-                menu.addItem(.separator())
-            } else {
-                engine.refreshMode()
-            }
+            engine.refreshMode()
             func item(_ tag: Int, _ title: String, _ checked: Bool = false) {
                 let entry = menu.addItem(withTitle: title, action: #selector(menuAction(_:)), keyEquivalent: "")
                 entry.tag = tag
                 entry.state = checked ? .on : .off
-                entry.isEnabled = !secure
             }
             item(1, "簡體輸出　⌥⇧G", engine.simplified)
             item(5, "目前\(engine.widthLabel)標點　⇧空白鍵")
@@ -231,7 +210,6 @@ final class JuLingInputController: IMKInputController {
     }
 
     @MainActor @objc private func menuAction(_ sender: Any) {
-        guard !secureInputChecker() else { return discard() }
         let entry = sender as? NSMenuItem ?? (sender as? NSDictionary)?[kIMKCommandMenuItemName] as? NSMenuItem
         guard let tag = entry?.tag, let client = client() else { return }
         switch tag {
@@ -243,9 +221,7 @@ final class JuLingInputController: IMKInputController {
             launch(tag == 2 ? "--phrases" : tag == 6 ? "--settings" : "--check-update")
             return
         case 3:
-            let result = session.toggleLanguage()
-            guard !result.discard, !secureInputChecker() else { return discard() }
-            replaceMarkedText(result.commit, client)
+            replaceMarkedText(session.toggleLanguage().commit, client)
         case 4: engine.toggleAutoSelect()
         case 5:
             engine.toggleWidth()
@@ -267,7 +243,7 @@ final class JuLingInputController: IMKInputController {
             alert.informativeText = "句翎記住的選字會全部刪除，無法復原。話術庫和其他設定不會變動。"
             alert.addButton(withTitle: "取消")
             alert.addButton(withTitle: "清除")
-            guard alert.runModal() == .alertSecondButtonReturn, !secureInputChecker() else { return }
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
             do {
                 try JuLingSettingsBackend().clearMemory()
                 engine.refreshMode()

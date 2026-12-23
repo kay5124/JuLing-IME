@@ -179,6 +179,13 @@ pub unsafe extern "C" fn juling_engine_start_memory_writer(engine: *mut JuLingEn
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn juling_engine_set_private(engine: *mut JuLingEngine, private: bool) {
+    if let Some(e) = engine.as_mut() {
+        e.set_private(private)
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn juling_engine_wants(
     engine: *const JuLingEngine,
     vk: u16,
