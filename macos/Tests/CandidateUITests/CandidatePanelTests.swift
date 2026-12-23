@@ -50,6 +50,20 @@ final class CandidatePanelTests: XCTestCase {
         XCTAssertFalse(controller.isPresented)
     }
 
+    /// 螢幕睡醒後，藏著的舊面板會被系統移出全螢幕空間，再顯示也看不到。
+    func testReappearingUsesFreshPanelSoItShowsOverFullScreenApps() {
+        let controller = makeController()
+        controller.show(viewModel: Samples.words(), anchorRect: anchor)
+        let first = controller.panel
+        controller.show(viewModel: Samples.words(), anchorRect: anchor)
+        XCTAssertTrue(controller.panel === first, "顯示期間換面板會閃爍")
+        controller.hide()
+        controller.show(viewModel: Samples.words(), anchorRect: anchor)
+        XCTAssertFalse(controller.panel === first)
+        XCTAssertTrue(controller.panel.contentView === controller.view)
+        XCTAssertEqual(controller.panel.frame.size, controller.view.layoutResult!.size)
+    }
+
     func testPanelFrameFollowsCaretAndContentSize() {
         let controller = makeController()
         controller.show(viewModel: Samples.words(), anchorRect: anchor)

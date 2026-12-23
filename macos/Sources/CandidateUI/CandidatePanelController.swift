@@ -51,7 +51,7 @@ public final class CandidatePanelController: CandidateWindowPresenting {
     }
 
     let view = CandidateView(frame: .zero)
-    let panel: CandidatePanel
+    private(set) var panel: CandidatePanel
     private(set) var isPresented = false
     private let environment: Environment
     /// 這次顯示期間最後一個可信的游標位置。
@@ -98,6 +98,7 @@ public final class CandidatePanelController: CandidateWindowPresenting {
         let origin = CandidateWindowPositioner.origin(
             anchorRect: anchor, windowSize: layout.size, visibleFrame: screen.visibleFrame
         )
+        if !isPresented { replacePanel() }
         view.update(viewModel, layout: layout)
         // 先定位再顯示，否則第一個畫面會出現在舊位置。
         panel.setFrame(
@@ -116,6 +117,14 @@ public final class CandidatePanelController: CandidateWindowPresenting {
         isPresented = false
         lastAnchor = nil
         panel.orderOut(nil)
+    }
+
+    /// 螢幕睡醒或重接後，系統可能把隱藏中的面板移出全螢幕空間，之後再顯示或重設
+    /// `collectionBehavior` 都回不去，全螢幕的程式就看不到候選；只有新面板會重新加入所有空間。
+    private func replacePanel() {
+        let old = panel
+        panel = CandidatePanel(contentView: view)
+        old.close()
     }
 
     private func resolvedAnchor(_ anchor: CGRect, in screens: [CandidateScreen]) -> CGRect {
