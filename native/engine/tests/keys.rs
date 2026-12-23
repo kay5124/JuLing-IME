@@ -255,7 +255,7 @@ fn memory_ranks_committed_choices_across_engines_only() {
     b.toggle_auto_select();
     assert_eq!(b.view(), "你");
     key(&mut b, DOWN);
-    assert!(b.inline_popup().starts_with("▶ 1. 妳"));
+    assert!(b.inline_popup().starts_with("▶ 1. 你\n  2. 妳"));
     b.clear();
     b.toggle_auto_select();
     b.toggle_memory();
@@ -353,7 +353,7 @@ fn memory_prefers_a_chosen_word_over_the_original_split() {
     b.toggle_auto_select();
     assert_ne!(b.view(), "八部");
     key(&mut b, DOWN);
-    assert!(b.inline_popup().starts_with("▶ 1. 八部"));
+    assert!(b.inline_popup().starts_with("▶ 1. 不\n  2. 八部"));
 }
 
 #[test]
@@ -374,7 +374,7 @@ fn memory_learns_custom_compound_words_over_dictionary_entries() {
     assert_eq!(b.view(), "句翎");
     b.toggle_auto_select();
     key(&mut b, DOWN);
-    assert!(b.inline_popup().starts_with("▶ 1. 句翎"));
+    assert!(b.inline_popup().starts_with("▶ 1. 巨靈\n  2. 句翎"));
 
     // 情境 2：已有單字記憶「句」「翎」，拆開字典詞「巨靈」時只改第一字也應記成「句翎」。
     let dir2 = DataDir::new();
@@ -529,6 +529,17 @@ fn phrases_cover_the_caret_and_keep_singles_on_page_one() {
 fn phrases_in_the_middle_stop_at_literals() {
     let dir = DataDir::new();
     let mut engine = dir.engine();
+    type_keys(&mut engine, "su3cl3a8 ");
+    key(&mut engine, LEFT);
+    key(&mut engine, LEFT);
+    key(&mut engine, DOWN);
+    assert_preedit(&engine, "你好嗎", 0, 3);
+    assert!(engine
+        .inline_popup()
+        .starts_with("▶ 1. 你好嗎\n  2. 妳好嗎"));
+    select_popup_text(&mut engine, "妳好");
+    assert_preedit(&engine, "妳好嗎", 2, 2);
+    engine.clear();
     type_keys(&mut engine, "5j/ eji6bp6");
     key(&mut engine, LEFT);
     key(&mut engine, DOWN);
@@ -571,13 +582,90 @@ fn distant_context_survives_multiple_commits_but_not_clear() {
 }
 
 #[test]
+fn everyday_phrases_resist_sparse_context_and_keep_default_pronouns() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    for (keys, text) in [
+        ("5k4ek7ej/ s/6gk6ai7g6c.4cjo4cl3", "這個功能什麼時候會好"),
+        ("su3s831u0 d042k62l4cj84au04a8 ", "你那邊看得到畫面嗎"),
+        ("g.3ru 1032k7cj84au04ql32ul4xul3", "手機版的畫面跑掉了"),
+        (
+            "5k4ek7vu;41j4xu3au04u.3cp32ji 5l4qu04",
+            "這個相簿裡面有很多照片",
+        ),
+        ("y xul4dj4xu06vu04m6g6", "資料庫連線逾時"),
+        ("ji3vu;3fm4n z831j4", "我想去司法部"),
+        ("5k4u;4cjo4z;6c94ej/ ej/4jo4g/ ", "這樣會妨害公共衛生"),
+        ("g4fu/61u/41j6ru0320 ", "事情並不簡單"),
+        ("w8 ru/3el4w8 1j6ul4x96", "他警告他不要來"),
+        ("284cji3u4fu3fm4t z04", "大夥一起去吃飯"),
+        ("ji3ap7yji4xk72jo42k7g4fu/6", "我們做了對的事情"),
+        ("w8 gji w8 au/6wu0 1j6cjo4x96", "他說他明天不會來"),
+    ] {
+        engine.clear();
+        type_keys(&mut engine, keys);
+        assert_eq!(engine.view(), text);
+        assert_eq!(key(&mut engine, ENTER).as_deref(), Some(text));
+    }
+}
+
+#[test]
+fn confirming_the_first_choice_does_not_rewrite_neighbors() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    for keys in [
+        "au/6wu0 y94vu. ",
+        "y xul4dj4xu06vu04m6g6",
+        "u g/ gji ul4ru,4",
+        "g.3ru 1032k7cj84au04ql32ul4xul3",
+        "5k4ek7vu;41j4xu3au04u.3cp32ji 5l4qu04",
+        "ji3ap7yji4xk72jo42k7g4fu/6",
+    ] {
+        for left in 0..keys.chars().filter(|c| " 6347".contains(*c)).count() {
+            engine.clear();
+            type_keys(&mut engine, keys);
+            let before = engine.view();
+            for _ in 0..left {
+                key(&mut engine, LEFT);
+            }
+            key(&mut engine, DOWN);
+            key(&mut engine, ENTER);
+            assert_eq!(engine.view(), before, "向左移動 {left} 次");
+        }
+    }
+}
+
+#[test]
+fn first_highlight_is_the_displayed_segment_and_confirmation_locks_it() {
+    for confirm in [Some(ENTER), Some(b'1'.into()), Some(ESC), None] {
+        let dir = DataDir::new();
+        let mut engine = dir.engine();
+        type_keys(&mut engine, "au/6wu0 y94");
+        key(&mut engine, DOWN);
+        assert_preedit(&engine, "明天在", 2, 3);
+        assert!(engine.inline_popup().starts_with("▶ 1. 在\n"));
+        assert!(!engine.inline_popup().contains("添在"));
+        if let Some(vk) = confirm {
+            key(&mut engine, vk);
+        }
+        type_keys(&mut engine, "vu. ");
+        if confirm.is_some_and(|vk| vk != ESC) {
+            assert_eq!(engine.view(), "明天在修");
+            key(&mut engine, ENTER);
+            assert!(dir.0.join("selection-memory.txt").exists());
+        } else {
+            assert_eq!(engine.view(), "明天再修");
+            key(&mut engine, ENTER);
+            assert!(!dir.0.join("selection-memory.txt").exists());
+        }
+    }
+}
+
+#[test]
 fn later_input_revises_only_unconfirmed_homophones() {
     let dir = DataDir::new();
     let mut engine = dir.engine();
     type_keys(&mut engine, "au/6wu0 y94");
-    assert_eq!(engine.view(), "明天在");
-    key(&mut engine, DOWN);
-    key(&mut engine, ENTER);
     assert_eq!(engine.view(), "明天在");
     type_keys(&mut engine, "vu. ");
     assert_eq!(engine.view(), "明天再修");

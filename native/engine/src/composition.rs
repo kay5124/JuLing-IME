@@ -473,9 +473,15 @@ impl Composition {
         }
         let target = self.target();
         let path = self.best_path();
+        let mut displayed = path
+            .iter()
+            .find(|word| word.span.contains(&target))
+            .expect("選字位置必須在組字中")
+            .clone();
         let mut phrases = Vec::new();
         let mut singles = Vec::new();
         let mut symbols = Vec::new();
+        let mut crossing = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for start in (target + 1).saturating_sub(MAX_SPAN)..=target {
             for end in target + 1..=self.syllables.len().min(start + MAX_SPAN) {
@@ -487,6 +493,10 @@ impl Composition {
                 let reading = keys.as_flattened();
                 let preferred = self.memory.get_cow(reading);
                 let current = text_in(&path, &span);
+                let crossing_boundary = path.iter().any(|word| {
+                    word.span.start < start && start < word.span.end && word.span.end < end
+                        || start < word.span.start && word.span.start < end && end < word.span.end
+                });
                 let options = preferred
                     .iter()
                     .cloned()
@@ -497,9 +507,7 @@ impl Composition {
                     }
                     let showing = current.as_deref() == Some(text.as_ref());
                     let remembered = preferred.as_ref() == Some(&text);
-                    let rank = if !self.auto_select && remembered {
-                        0
-                    } else if showing {
+                    let rank = if showing {
                         1
                     } else if remembered {
                         2
@@ -512,21 +520,46 @@ impl Composition {
                     };
                     if span.len() == 1 {
                         singles.push((rank, word));
-                    } else if word.text.chars().count() == span.len() {
-                        phrases.push((rank, word));
-                    } else {
+                    } else if word.text.chars().count() != span.len() {
                         symbols.push(word);
+                    } else if crossing_boundary {
+                        crossing.push(word);
+                    } else {
+                        if showing
+                            && span.len() > displayed.span.len()
+                            && span
+                                .clone()
+                                .all(|i| self.fixed.iter().any(|w| w.span.contains(&i)))
+                        {
+                            displayed = word.clone();
+                        }
+                        phrases.push((rank, word));
                     }
                 }
             }
         }
         singles.sort_by_key(|(rank, _)| *rank);
-        phrases.sort_by_key(|(rank, word)| (*rank, std::cmp::Reverse(word.span.len())));
+        phrases.sort_by_key(|(rank, word)| {
+            (
+                word.span != displayed.span,
+                *rank,
+                std::cmp::Reverse(word.span.len()),
+            )
+        });
+        let same = |word: &Word| word.span == displayed.span && word.text == displayed.text;
+        singles.retain(|(_, word)| !same(word));
+        phrases.retain(|(_, word)| !same(word));
+        symbols.retain(|word| !same(word));
+        let slots = PHRASE_SLOTS - usize::from(displayed.span.len() > 1);
+        let mut choices = vec![displayed];
         let mut phrases = phrases.into_iter().map(|(_, word)| word);
-        let mut choices: Vec<_> = phrases.by_ref().take(PHRASE_SLOTS).collect();
+        choices.extend(phrases.by_ref().take(slots));
         choices.extend(singles.into_iter().map(|(_, word)| word));
         choices.extend(symbols);
-        choices.extend(phrases);
+        if choices.len() >= candidates::PAGE_SIZE {
+            choices.extend(phrases);
+            choices.extend(crossing);
+        }
         Candidates {
             words: choices,
             cursor: 0,
@@ -543,14 +576,12 @@ impl Composition {
         let Some(chosen) = choices.words.get(index) else {
             return false;
         };
-        if number.is_none() && !choices.moved {
-            return true;
-        }
+        let mut path = self.best_path();
         let mut fixed = Vec::new();
-        for word in self.best_path() {
+        for word in &path {
             if word.span.end <= chosen.span.start || word.span.start >= chosen.span.end {
                 if self.fixed.iter().any(|w| w.span == word.span) {
-                    fixed.push(word);
+                    fixed.push(word.clone());
                 }
             } else {
                 fixed.extend(word.span.clone().filter_map(|index| word.character(index)));
@@ -573,6 +604,20 @@ impl Composition {
             self.fixed.insert(position, chosen.clone());
         }
         self.cursor = chosen.span.end;
+        if index == 0 {
+            let first = path.partition_point(|word| word.span.end <= chosen.span.start);
+            let end = path.partition_point(|word| word.span.start < chosen.span.end);
+            if path[first].span.start != chosen.span.start
+                || path[end - 1].span.end != chosen.span.end
+            {
+                return true;
+            }
+            let selected = self.fixed[position..]
+                .iter()
+                .take_while(|word| word.span.start < chosen.span.end);
+            path.splice(first..end, selected.cloned());
+            self.path.get_or_init(|| path);
+        }
         true
     }
 

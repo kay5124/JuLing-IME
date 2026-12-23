@@ -3,6 +3,8 @@ use crate::{context, dictionary};
 use std::borrow::Cow;
 
 const WIDTH: usize = 8;
+const CUE_WEIGHT: f64 = 0.6;
+const SOFTWARE_CHARS: f64 = 329_180.0;
 // 每列以三個 UTF-16 碼元及計數各占 16 位，短鍵補前導零，依鍵排序。
 const GRAMS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/grams.bin"));
 const ROWS: usize = include!(concat!(env!("OUT_DIR"), "/grams.len"));
@@ -28,6 +30,36 @@ fn count(key: u64) -> f64 {
 
 const TOTAL: f64 = u32::from_le_bytes([GRAMS[0], GRAMS[1], GRAMS[2], GRAMS[3]]) as f64;
 
+fn software_frequency(a: char, b: char) -> f64 {
+    if !('一'..='鿿').contains(&a) || !('一'..='鿿').contains(&b) {
+        return 0.0;
+    }
+    let pair = ((a as u64) << 16) | b as u64;
+    let freq = count((u64::from(b'!') << 32) | pair);
+    if freq > 4.0 * count(pair) {
+        freq
+    } else {
+        0.0
+    }
+}
+
+fn phrase_floor(word: &Word, weight: f64, software_context: bool) -> f64 {
+    if word.span.len() < 2 || weight >= 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    let floor = weight - 1.25;
+    if software_context && word.span.len() == 2 {
+        let mut chars = word.text.chars();
+        if let (Some(a), Some(b)) = (chars.next(), chars.next()) {
+            let freq = software_frequency(a, b);
+            if freq >= 10.0 {
+                return floor.max((freq / SOFTWARE_CHARS).log10());
+            }
+        }
+    }
+    floor
+}
+
 #[derive(Default, Clone, Copy)]
 struct Tail {
     pair: u64,
@@ -36,6 +68,11 @@ struct Tail {
 }
 
 impl Tail {
+    fn ending(self) -> f64 {
+        let n = count((u64::from(b'$') << 16) | (self.pair & 0xffff));
+        ((n + 5.0) / (self.last_count + 40.0)).log10() * 0.65
+    }
+
     fn push(&mut self, ch: char) -> f64 {
         let c = ch as u64;
         if !(0x4e00..=0x9fff).contains(&c) {
@@ -49,7 +86,9 @@ impl Tail {
         if self.last_count > 0.0 {
             pair_count = count(pair);
             let smooth = 15.0 * self.last_count.sqrt();
-            p = (pair_count + smooth * p) / (self.last_count + smooth);
+            let support = (count((u64::from(b'@') << 32) | pair) / 32.0).min(4.0);
+            let observed = if pair_count == 1.0 { 0.5 } else { pair_count };
+            p = (observed + support + smooth * p) / (self.last_count + smooth);
             if self.pair_count > 0.0 {
                 let triple = count((self.pair << 16) | c);
                 let smooth = 6.0 * self.pair_count.sqrt();
@@ -97,9 +136,9 @@ fn association(ch: char, anchors: &[(char, f64)]) -> f64 {
         }
         let key = (u64::from(b'~') << 32) | ((ch.min(other) as u64) << 16) | ch.max(other) as u64;
         let joint = count(key);
-        best = best.max(joint / (2.0 + 8.0 * n * freq / TOTAL));
+        best = best.max(joint / (0.15 + 8.0 * n * freq / TOTAL));
     }
-    best.max(1.0).log10()
+    best.max(1.0).log10().min(1.0)
 }
 
 impl Composition {
@@ -109,8 +148,11 @@ impl Composition {
             .history
             .chars()
             .chain(seed.iter().flat_map(|w| w.text.chars()))
-            .filter(|ch| ('一'..='鿿').contains(ch))
             .collect();
+        let software_context = anchors
+            .windows(2)
+            .any(|p| software_frequency(p[0], p[1]) >= 64.0);
+        anchors.retain(|ch| ('一'..='鿿').contains(ch));
         anchors.sort_unstable();
         anchors.dedup();
         let anchors: Vec<_> = anchors
@@ -139,6 +181,12 @@ impl Composition {
             parent: 0,
             tail,
         });
+        let mut original = vec![None; len];
+        for word in seed {
+            for (i, ch) in word.span.clone().zip(word.text.chars()) {
+                original[i] = Some((ch, word.span.len() > 1));
+            }
+        }
         let mut locked = seed
             .iter()
             .filter(|w| {
@@ -156,24 +204,40 @@ impl Composition {
             }
             let (past, future) = beams.split_at_mut(start + 1);
             let mut extend = |word: Word, weight: f64| {
-                let mut base = weight * 0.55;
-                for ch in word.text.chars() {
-                    base += 0.45 * association(ch, &anchors);
+                let mut base = weight * 0.64;
+                for (i, ch) in word.span.clone().zip(word.text.chars()) {
+                    let topic = association(ch, &anchors);
+                    if let Some((old, in_phrase)) = original[i] {
+                        if old != ch {
+                            if "他她它牠祂".contains(old) && "他她它牠祂".contains(ch) {
+                                return;
+                            }
+                            base -= match (in_phrase, word.span.len()) {
+                                (true, 1) => 1.3,
+                                (true, _) => 0.85,
+                                _ => 0.32 * (1.0 - topic),
+                            };
+                        }
+                    }
+                    base += 0.65 * topic;
                 }
+                let floor = phrase_floor(&word, weight, software_context);
                 let dest = &mut future[word.span.end - start - 1];
                 for (parent, step) in past[start].iter().enumerate() {
                     let left = &step.word.text;
                     let before = &past[step.word.span.start][step.parent].word.text;
                     let mut score = step.score + base;
                     if start > 0 {
-                        score += context::cue(before, left, &word.text);
+                        score += CUE_WEIGHT * context::cue(before, left, &word.text);
                     }
                     if word.span.end == len {
-                        score += context::cue(left, &word.text, "");
+                        score += CUE_WEIGHT * context::cue(left, &word.text, "");
                     }
                     let mut tail = step.tail;
-                    for ch in word.text.chars() {
-                        score += tail.push(ch);
+                    let local = word.text.chars().map(|ch| tail.push(ch)).sum::<f64>();
+                    score += local.max(floor);
+                    if word.span.end == len && len >= 3 {
+                        score += tail.ending();
                     }
                     retain_best(
                         dest,

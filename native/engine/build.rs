@@ -51,17 +51,31 @@ fn main() {
 
 fn write_grams(out: &Path) {
     println!("cargo:rerun-if-changed=grams.tsv");
+    println!("cargo:rerun-if-changed=extra-grams.tsv");
     println!("cargo:rerun-if-changed=LICENSE-Tatoeba.txt");
+    println!("cargo:rerun-if-changed=LICENSE-vscode-loc.txt");
     let mut rows = Vec::new();
     let mut total = 0u32;
-    for line in include_str!("grams.tsv").lines() {
+    let mut endings = BTreeMap::<u64, i32>::new();
+    for line in include_str!("grams.tsv")
+        .lines()
+        .chain(include_str!("extra-grams.tsv").lines())
+    {
         let (gram, count) = line.split_once('\t').unwrap();
         let n: u16 = count.parse().unwrap();
         let key = gram.encode_utf16().fold(0u64, |k, c| (k << 16) | c as u64);
         if key <= u16::MAX as u64 {
             total += u32::from(n);
+            *endings.entry(key).or_default() += i32::from(n);
+        } else if key <= u32::MAX as u64 {
+            *endings.entry(key >> 16).or_default() -= i32::from(n);
         }
         rows.push((key << 16) | u64::from(n));
+    }
+    for (ch, n) in endings {
+        if n > 0 {
+            rows.push((u64::from(b'$') << 32) | (ch << 16) | n as u64);
+        }
     }
     rows.sort_unstable();
     fs::write(out.join("grams.len"), rows.len().to_string()).unwrap();
@@ -70,6 +84,7 @@ fn write_grams(out: &Path) {
         bytes.extend_from_slice(&row.to_le_bytes());
     }
     bytes.extend_from_slice(include_bytes!("LICENSE-Tatoeba.txt"));
+    bytes.extend_from_slice(include_bytes!("LICENSE-vscode-loc.txt"));
     fs::write(out.join("grams.bin"), &bytes).unwrap();
 }
 
