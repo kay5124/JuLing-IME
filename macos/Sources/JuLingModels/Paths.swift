@@ -37,6 +37,12 @@ public enum JuLingPaths {
         app.appendingPathComponent("Contents/MacOS/JuLing")
     }
 
+    /// 更新後仍在執行的舊版，自己的檔案可能已被刪除，開設定要改用正式安裝的那一份。
+    public static func launchExecutable(installed: URL = installedAppBundleURL, running: URL?) -> URL? {
+        let installed = executable(in: installed)
+        return FileManager.default.isExecutableFile(atPath: installed.path) ? installed : running
+    }
+
     public static func settingsExecutable(in app: URL) -> URL {
         app.appendingPathComponent(settingsBundlePath + "/Contents/MacOS/JuLingSettings")
     }

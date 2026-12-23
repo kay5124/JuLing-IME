@@ -103,8 +103,12 @@ if kill -0 "$sibling_pid" 2>/dev/null; then
     echo '保留呼叫者時未結束其他句翎行程。' >&2
     exit 1
 fi
+if [[ -e "$stage/Contents/MacOS/JuLing" ]]; then
+    echo '換下來的舊版仍可被系統重新啟動，會和新版同時執行。' >&2
+    exit 1
+fi
 codesign --verify --deep --strict "$target"
-echo '已驗證 --keep-pid 僅保留呼叫者。'
+echo '已驗證 --keep-pid 僅保留呼叫者，換下來的舊版無法再啟動。'
 bash "$scripts/uninstall.sh"
 test ! -e "$target"
 python3 - "$scripts/.." <<'PY'

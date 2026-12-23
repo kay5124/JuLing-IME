@@ -38,10 +38,12 @@ func processPath(_ pid: pid_t) -> String? {
 }
 
 let inputMethodExecutable = "/JuLing.app/Contents/MacOS/JuLing"
+let retiredExecutable = inputMethodExecutable + ".retired"
 let settingsExecutable = "/JuLing.app/Contents/Helpers/JuLingSettings.app/Contents/MacOS/JuLingSettings"
 
 func matchesJuLingExecutable(_ path: String, parentDir: String, extraApp: String?) -> Bool {
-    guard let suffix = [inputMethodExecutable, settingsExecutable].first(where: { path.hasSuffix($0) }) else {
+    let executables = [inputMethodExecutable, retiredExecutable, settingsExecutable]
+    guard let suffix = executables.first(where: { path.hasSuffix($0) }) else {
         return false
     }
     let parent = String(path.dropLast(suffix.count))
@@ -122,9 +124,17 @@ let flags = UInt32(exists ? RENAME_SWAP : RENAME_EXCL)
 guard renamex_np(source.path, target.path, flags) == 0 else {
     fail("無法替換句翎，\(String(cString: strerror(errno)))")
 }
-// 替換完成後再終止一次（含被 RENAME_SWAP 換至暫存路徑的舊版 vnode），
-// 避免 imklaunchagent 在替換空檔重生舊版執行檔導致版本不一致。
-if action == "install" { stopInputMethod(extraApp: swappedOldApp) }
+// 系統會依檔案編號把換到暫存路徑的舊版重新叫起來，占住輸入法連線，讓新舊兩版同時執行。
+// 先把舊執行檔改名讓它無法再啟動，再終止替換空檔中已經重生的行程。
+if action == "install" {
+    if exists {
+        let old = source.path + "/Contents/MacOS/JuLing"
+        guard rename(old, old + ".retired") == 0 || errno == ENOENT else {
+            fail("已更新句翎，但舊版無法停用。請登出再登入。")
+        }
+    }
+    stopInputMethod(extraApp: swappedOldApp)
+}
 func terminateExactExecutables(_ paths: Set<String>, forceKillPaths: Set<String> = []) {
     let count = proc_listallpids(nil, 0)
     guard count > 0 else { return }

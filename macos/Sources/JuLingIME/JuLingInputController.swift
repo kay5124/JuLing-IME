@@ -176,7 +176,7 @@ final class JuLingInputController: IMKInputController {
     }
 
     @MainActor private func launch(_ argument: String) {
-        guard let url = Bundle.main.executableURL else { return }
+        guard let url = JuLingPaths.launchExecutable(running: Bundle.main.executableURL) else { return }
         let task = Process()
         task.executableURL = url
         task.arguments = [argument]

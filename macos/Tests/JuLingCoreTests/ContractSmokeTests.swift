@@ -12,6 +12,19 @@ final class ContractSmokeTests: XCTestCase {
         XCTAssertEqual(vm.rows[1].title, "注")
     }
 
+    func testSettingsOpenFromTheInstalledCopyEvenWhenTheRunningOneWasDeleted() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("juling-paths-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let app = root.appendingPathComponent("JuLing.app")
+        let installed = JuLingPaths.executable(in: app)
+        let deleted = root.appendingPathComponent(".juling-update-X/JuLing.app/Contents/MacOS/JuLing")
+        XCTAssertEqual(JuLingPaths.launchExecutable(installed: app, running: deleted), deleted)
+        try fm.createDirectory(at: installed.deletingLastPathComponent(), withIntermediateDirectories: true)
+        XCTAssertTrue(fm.createFile(atPath: installed.path, contents: Data(), attributes: [.posixPermissions: 0o755]))
+        XCTAssertEqual(JuLingPaths.launchExecutable(installed: app, running: deleted), installed)
+    }
+
     func testFFILinksRustVersion() throws {
         let repo = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
