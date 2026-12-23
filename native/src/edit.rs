@@ -342,6 +342,23 @@ impl Edit {
             return Err(TF_E_READONLY.into());
         }
         let previous = self.state.origin.borrow().clone();
+        if let Some(last) = self.state.continuation.take() {
+            let adjacent = last.matches(ctx)
+                && last.range.is_some_and(|old| {
+                    old.IsEqualStart(ec, &range, TF_ANCHOR_START)
+                        .is_ok_and(|same| same.as_bool())
+                        && old
+                            .IsEqualEnd(ec, &range, TF_ANCHOR_END)
+                            .is_ok_and(|same| same.as_bool())
+                });
+            if !adjacent {
+                self.state
+                    .engine
+                    .try_borrow_mut()
+                    .map_err(|_| E_UNEXPECTED)?
+                    .clear();
+            }
+        }
         let before = previous
             .as_ref()
             .and_then(|t| t.at)
@@ -386,6 +403,7 @@ impl Edit {
             engine.press(key.vk, key.shift, key.ctrl)?
         };
         let active = engine.active();
+        let committed = text.is_some() && !key.shift_key();
         let changed_segment = was_english != engine.english_segment();
         let preview = engine.preedit();
         drop(engine);
@@ -461,6 +479,20 @@ impl Edit {
             }
         } else {
             self.state.origin.take();
+            if committed {
+                if let Ok(range) = selection(ctx, ec) {
+                    self.state.continuation.replace(Some(Target {
+                        range: Some(range),
+                        ..self.target.clone()
+                    }));
+                } else {
+                    self.state
+                        .engine
+                        .try_borrow_mut()
+                        .map_err(|_| E_UNEXPECTED)?
+                        .clear();
+                }
+            }
             self.state.popup.hide();
         }
         Ok(())

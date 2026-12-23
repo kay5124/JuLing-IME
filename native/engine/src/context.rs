@@ -94,6 +94,12 @@ fn context(left: &str, word: &str, right: &str) -> f64 {
     let after = right.chars().next();
     let affinity = dictionary::affinity(before, word.chars().next())
         + dictionary::affinity(word.chars().next_back(), after);
+    affinity + cue(left, word, right)
+}
+
+pub fn cue(left: &str, word: &str, right: &str) -> f64 {
+    let before = left.chars().next_back();
+    let after = right.chars().next();
     let starts = |chars: &str| after.is_some_and(|c| chars.contains(c));
     let ends = |chars: &str| before.is_some_and(|c| chars.contains(c));
     let cue = match word {
@@ -127,5 +133,9 @@ fn context(left: &str, word: &str, right: &str) -> f64 {
         "休" => starts("假息學養會"),
         _ => false,
     };
-    affinity + if cue { 2.3 } else { 0.0 }
+    if cue {
+        2.3
+    } else {
+        0.0
+    }
 }

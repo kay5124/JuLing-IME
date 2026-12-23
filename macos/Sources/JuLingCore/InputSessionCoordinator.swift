@@ -14,6 +14,8 @@ public final class InputSessionCoordinator {
     private var tracker = ShiftToggleTracker()
     private let secureInputChecker: () -> Bool
     private var secureWhileTyping = false
+    private weak var lastClient: AnyObject?
+    private var lastCaret: NSRange?
 
     public init(engine: JuLingEngineClient, secureInputChecker: @escaping () -> Bool) {
         self.engine = engine
@@ -22,7 +24,25 @@ public final class InputSessionCoordinator {
 
     public func reset() {
         tracker.reset()
+        lastClient = nil
+        lastCaret = nil
+        secureWhileTyping = false
         engine.clear()
+    }
+
+    public func committed(in client: AnyObject, caret: NSRange) {
+        guard !secureWhileTyping, caret.location != NSNotFound, caret.length == 0 else {
+            reset()
+            return
+        }
+        lastClient = client
+        lastCaret = caret
+    }
+
+    public func checkContinuation(in client: AnyObject, caret: @autoclosure () -> NSRange) {
+        if let lastCaret, client !== lastClient || lastCaret != caret() {
+            reset()
+        }
     }
 
     /// 安全輸入是全系統共用的狀態，背景瀏覽器停在密碼欄也會打開，不代表使用者正在打密碼。
@@ -81,6 +101,14 @@ public final class InputSessionCoordinator {
         }
         tracker.keyDown()
         var result = keyDown(keyCode, flags, repeating: repeating)
+        if lastCaret != nil {
+            if !result.handled {
+                reset()
+            } else if engine.preedit != nil {
+                lastCaret = nil
+                lastClient = nil
+            }
+        }
         // 組字中的按鍵若放給應用程式，未確認的整段文字會被蓋掉。
         if !result.handled, engine.preedit != nil {
             if flags.contains(.command) { return finish() }

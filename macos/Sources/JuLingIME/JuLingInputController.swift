@@ -34,6 +34,7 @@ final class JuLingInputController: IMKInputController {
                 discard()
                 return false
             }
+            session.checkContinuation(in: client, caret: client.selectedRange())
             let result = session.handle(keyCode: event.keyCode, flags: event.modifierFlags,
                                         flagsChanged: event.type == .flagsChanged,
                                         repeating: event.type == .keyDown && event.isARepeat)
@@ -44,6 +45,7 @@ final class JuLingInputController: IMKInputController {
 
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
+        if !active { session.reset() }
         active = true
         if !observing {
             DistributedNotificationCenter.default().addObserver(
@@ -121,7 +123,10 @@ final class JuLingInputController: IMKInputController {
             finish(client)
             launch("--phrases")
         } else if result.handled || result.status != nil || result.commit != nil {
-            if let text = result.commit { replaceMarkedText(text, client) }
+            if let text = result.commit {
+                replaceMarkedText(text, client)
+                session.committed(in: client, caret: client.selectedRange())
+            }
             render(client, status: result.status)
         }
     }

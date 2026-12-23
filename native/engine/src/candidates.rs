@@ -47,10 +47,12 @@ impl Candidates {
         move_cursor(&mut self.cursor, self.words.len(), direction);
         if self.cursor != before {
             self.clamped_from = None;
+            self.moved = true;
         }
     }
 
     pub fn navigate_grid(&mut self, action: GridAction) {
+        let before = self.cursor;
         let start = self.grid_start();
         match action {
             GridAction::Expand => self.expanded = true,
@@ -76,6 +78,7 @@ impl Candidates {
                 }
             }
         }
+        self.moved |= self.cursor != before;
     }
 
     pub fn append(&self, out: &mut String) {

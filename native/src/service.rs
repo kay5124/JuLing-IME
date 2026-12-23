@@ -31,6 +31,7 @@ pub struct State {
     pub english: Cell<bool>,
     pub popup: Popup,
     pub origin: RefCell<Option<Target>>,
+    pub continuation: RefCell<Option<Target>>,
     pub(crate) inline: RefCell<Option<Rc<edit::Inline>>>,
     pub epoch: Cell<u64>,
     pub pending: Cell<Option<Key>>,
@@ -65,6 +66,7 @@ impl State {
         self.pending.set(None);
         self.queue.borrow_mut().clear();
         self.origin.take();
+        self.continuation.take();
         if let Ok(mut e) = self.engine.try_borrow_mut() {
             e.clear();
         }
@@ -108,6 +110,10 @@ impl State {
     }
 
     pub fn change_language(&self) {
+        self.continuation.take();
+        if let Ok(mut engine) = self.engine.try_borrow_mut() {
+            engine.clear();
+        }
         self.english.set(!self.english.get());
         self.update_icon();
     }
@@ -223,6 +229,7 @@ impl Tip {
                 english: Cell::new(false),
                 popup: Popup::default(),
                 origin: RefCell::default(),
+                continuation: RefCell::default(),
                 inline: RefCell::default(),
                 epoch: Cell::new(0),
                 pending: Cell::new(None),
@@ -533,7 +540,10 @@ impl ITfKeyEventSink_Impl for Tip_Impl {
             return Ok(false.into());
         }
         let wants = self.interested(ctx, k);
-        if !wants && !k.leaves_text_alone() && self.state.origin.borrow().is_some() {
+        if !wants
+            && !k.leaves_text_alone()
+            && (self.state.origin.borrow().is_some() || self.state.continuation.borrow().is_some())
+        {
             self.leave()
         }
         Ok(wants.into())

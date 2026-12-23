@@ -32,6 +32,7 @@ fn main() {
     });
     let data = parse(&source).expect("McBopomofo WebData.ts 詞庫格式錯誤");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    write_grams(&out);
     let readings = reading_index(&data);
     let max_span = data
         .keys()
@@ -46,6 +47,30 @@ fn main() {
     let mut predictions = prediction_index(&data);
     add_continuations(&data, &mut predictions);
     write_index(&out, "predictions", predictions.iter());
+}
+
+fn write_grams(out: &Path) {
+    println!("cargo:rerun-if-changed=grams.tsv");
+    println!("cargo:rerun-if-changed=LICENSE-Tatoeba.txt");
+    let mut rows = Vec::new();
+    let mut total = 0u32;
+    for line in include_str!("grams.tsv").lines() {
+        let (gram, count) = line.split_once('\t').unwrap();
+        let n: u16 = count.parse().unwrap();
+        let key = gram.encode_utf16().fold(0u64, |k, c| (k << 16) | c as u64);
+        if key <= u16::MAX as u64 {
+            total += u32::from(n);
+        }
+        rows.push((key << 16) | u64::from(n));
+    }
+    rows.sort_unstable();
+    fs::write(out.join("grams.len"), rows.len().to_string()).unwrap();
+    let mut bytes = total.to_le_bytes().to_vec();
+    for row in rows {
+        bytes.extend_from_slice(&row.to_le_bytes());
+    }
+    bytes.extend_from_slice(include_bytes!("LICENSE-Tatoeba.txt"));
+    fs::write(out.join("grams.bin"), &bytes).unwrap();
 }
 
 fn add_continuations(data: &BTreeMap<String, String>, predictions: &mut BTreeMap<String, String>) {

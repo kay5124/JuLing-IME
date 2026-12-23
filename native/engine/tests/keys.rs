@@ -486,6 +486,147 @@ fn memory_fails_closed_and_does_not_block_commits() {
 }
 
 #[test]
+fn phrases_cover_the_caret_and_keep_singles_on_page_one() {
+    for horizontal in [false, true] {
+        let dir = DataDir::new();
+        let mut engine = dir.engine();
+        if horizontal {
+            engine.toggle_horizontal();
+        }
+        type_keys(&mut engine, "wu0 fu4");
+        key(&mut engine, DOWN);
+        assert!(engine.inline_popup().starts_with("▶ 1. 天氣\n"));
+        assert_preedit(&engine, "天氣", 0, 2);
+        let popup = engine.inline_popup();
+        let singles = popup.lines().position(|s| s.ends_with(". 氣")).unwrap();
+        assert!((1..=4).contains(&singles));
+        for _ in 0..singles {
+            key(&mut engine, if horizontal { RIGHT } else { DOWN });
+        }
+        assert_preedit(&engine, "天氣", 1, 2);
+        let expand = if horizontal { DOWN } else { RIGHT };
+        key(&mut engine, expand);
+        assert!(engine.inline_popup().starts_with("\x1eGRID\n"));
+        key(&mut engine, PAGE_DOWN);
+        assert_preedit(&engine, "天氣", 1, 2);
+        key(&mut engine, PAGE_UP);
+        assert_preedit(&engine, "天氣", 0, 2);
+        key(&mut engine, ENTER);
+        assert_eq!(key(&mut engine, ENTER).unwrap(), "天氣");
+        type_keys(&mut engine, "su3cl3");
+        key(&mut engine, LEFT);
+        key(&mut engine, DOWN);
+        assert_preedit(&engine, "你好", 0, 2);
+        assert!(engine.inline_popup().starts_with("▶ 1. 你好\n  2. 妳好\n"));
+        key(&mut engine, b'2'.into());
+        assert_preedit(&engine, "妳好", 2, 2);
+        type_keys(&mut engine, "ji3");
+        assert_eq!(engine.view(), "妳好我");
+    }
+}
+
+#[test]
+fn phrases_in_the_middle_stop_at_literals() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "5j/ eji6bp6");
+    key(&mut engine, LEFT);
+    key(&mut engine, DOWN);
+    assert!(engine
+        .inline_popup()
+        .lines()
+        .take(4)
+        .any(|s| s.ends_with(". 中國人")));
+    engine.clear();
+    for (vk, literal) in [(0xBC, "，"), (65, "A")] {
+        type_keys(&mut engine, "su3");
+        engine.press(vk, true, false);
+        type_keys(&mut engine, "cl3");
+        assert_eq!(engine.view(), format!("你{literal}好"));
+        key(&mut engine, DOWN);
+        assert!(!engine.inline_popup().contains("你好"));
+        engine.clear();
+    }
+}
+
+#[test]
+fn distant_context_survives_multiple_commits_but_not_clear() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "u g/ gji ul4ru,4");
+    assert_eq!(engine.view(), "醫生說要戒");
+    engine.clear();
+    for segment in ["u g/ ", "gji ul4"] {
+        type_keys(&mut engine, segment);
+        key(&mut engine, ENTER);
+    }
+    type_keys(&mut engine, "ru,4");
+    assert_eq!(engine.view(), "戒");
+    engine.clear();
+    type_keys(&mut engine, "gji ul4ru,4");
+    assert_ne!(engine.view(), "說要戒");
+    type_keys(&mut engine, "u0 ");
+    assert_eq!(engine.view(), "說要戒菸");
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn later_input_revises_only_unconfirmed_homophones() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "au/6wu0 y94");
+    assert_eq!(engine.view(), "明天在");
+    key(&mut engine, DOWN);
+    key(&mut engine, ENTER);
+    assert_eq!(engine.view(), "明天在");
+    type_keys(&mut engine, "vu. ");
+    assert_eq!(engine.view(), "明天再修");
+    key(&mut engine, LEFT);
+    key(&mut engine, DOWN);
+    select_popup_text(&mut engine, "在");
+    key(&mut engine, RIGHT);
+    type_keys(&mut engine, "cl3");
+    assert!(engine.view().starts_with("明天在"));
+    engine.clear();
+    type_keys(&mut engine, "su3cl3");
+    key(&mut engine, DOWN);
+    select_popup_text(&mut engine, "妳好");
+    key(&mut engine, LEFT);
+    type_keys(&mut engine, "ji3");
+    assert_eq!(engine.view(), "妳我好");
+    key(&mut engine, BACKSPACE);
+    assert_eq!(engine.view(), "妳好");
+}
+
+#[test]
+fn committed_context_is_temporary_and_never_crosses_private_input() {
+    let dir = DataDir::new();
+    for reset in ["continue", "clear", "private", "private_commit"] {
+        let mut engine = dir.engine();
+        engine.set_private(reset == "private_commit");
+        type_keys(&mut engine, "au/6wu0 ");
+        assert_eq!(key(&mut engine, ENTER).unwrap(), "明天");
+        if reset == "clear" {
+            engine.clear();
+        }
+        engine.set_private(reset == "private");
+        engine.set_private(false);
+        type_keys(&mut engine, "y94vu. ");
+        assert_eq!(
+            engine.view(),
+            if reset == "continue" {
+                "再修"
+            } else {
+                "在修"
+            },
+            "{reset}"
+        );
+        key(&mut engine, ENTER);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn contextual_homophones_stay_in_the_preview_and_commit() {
     let dir = DataDir::new();
     let mut engine = dir.engine();
@@ -525,11 +666,10 @@ fn remembered_words_yield_to_the_surrounding_sentence() {
         type_keys(&mut engine, sentence);
         assert_eq!(engine.view(), expected, "記住「{choice}」");
         key(&mut engine, DOWN);
-        let current = expected.chars().next_back().unwrap();
+        let popup = engine.inline_popup();
+        let first = popup.lines().next().unwrap().strip_prefix("▶ 1. ").unwrap();
         assert!(
-            engine
-                .inline_popup()
-                .starts_with(&format!("▶ 1. {current}")),
+            expected.ends_with(first),
             "記住「{choice}」：{}",
             engine.inline_popup()
         );
@@ -573,7 +713,7 @@ fn manual_choice_wins_and_auto_selection_is_remembered() {
     assert!(first.auto_select());
     type_keys(&mut first, "au/6wu0 y94");
     key(&mut first, DOWN);
-    key(&mut first, b'1'.into());
+    select_popup_text(&mut first, "在");
     type_keys(&mut first, "vu. ");
     assert_eq!(key(&mut first, ENTER).as_deref(), Some("明天在修"));
     type_keys(&mut first, "au/6wu0 y94vu. ");
@@ -1078,7 +1218,7 @@ fn inline_selection_tracks_the_replacement_inside_a_sentence() {
     type_keys(&mut engine, "5j/ eji6ji3");
     key(&mut engine, LEFT);
     key(&mut engine, DOWN);
-    assert_preedit(&engine, "中國我", 1, 2);
+    assert_preedit(&engine, "中國我", 0, 2);
     let popup = engine.inline_popup();
     assert_eq!(popup, engine.view().split_once('\n').unwrap().1);
     let choice = popup
@@ -1089,7 +1229,7 @@ fn inline_selection_tracks_the_replacement_inside_a_sentence() {
         })
         .unwrap();
     for _ in 0..choice {
-        key(&mut engine, RIGHT);
+        key(&mut engine, DOWN);
     }
     assert_preedit(&engine, "中國我", 1, 2);
     key(&mut engine, ESC);
@@ -1197,7 +1337,7 @@ fn partial_prediction_adopts_only_the_suffix() {
     select_popup_text(&mut engine, "國");
     assert_preedit(&engine, "中國", 2, 2);
     key(&mut engine, DOWN);
-    assert_preedit(&engine, "中國", 1, 2);
+    assert_preedit(&engine, "中國", 0, 2);
     key(&mut engine, ESC);
     assert_eq!(key(&mut engine, ENTER).as_deref(), Some("中國"));
 
@@ -1254,7 +1394,7 @@ fn completed_readings_offer_replacements_and_continuations_without_committing() 
     select_popup_text(&mut engine, "你好嗎");
     assert_preedit(&engine, "你好嗎", 3, 3);
     key(&mut engine, DOWN);
-    assert_preedit(&engine, "你好嗎", 2, 3);
+    assert_preedit(&engine, "你好嗎", 0, 3);
     key(&mut engine, ESC);
     assert_eq!(key(&mut engine, ENTER).as_deref(), Some("你好嗎"));
     let mut next = dir.engine();

@@ -222,7 +222,7 @@ fn upgrade_without_restarting_host() {
     assert_eq!(rt.preedit().unwrap().start, 1);
     press(&mut rt, 40);
     let selected = rt.preedit().unwrap();
-    assert_eq!((selected.start, selected.end), (0, 1));
+    assert_eq!((selected.start, selected.end), (0, 2));
     rt.show(&popup, Some(POINT { x: 20, y: 20 }), true).unwrap();
     assert!(desktop.has_candidate(first));
     press(&mut rt, 27);
@@ -236,6 +236,23 @@ fn upgrade_without_restarting_host() {
     assert!(rt.preedit().is_none());
     assert!(!desktop.has_candidate(first));
     assert!(!rt.active());
+    for clear in [false, true] {
+        for vk in [65, 85, 191, 54, 87, 85, 48, 32] {
+            press(&mut rt, vk);
+        }
+        assert_eq!(press(&mut rt, 13).as_deref(), Some("明天"));
+        if clear {
+            rt.clear();
+        }
+        for vk in [89, 57, 52, 86, 85, 190, 32] {
+            press(&mut rt, vk);
+        }
+        assert_eq!(
+            rt.preedit().unwrap().text,
+            if clear { "在修" } else { "再修" }
+        );
+        rt.clear();
+    }
     for vk in [83, 85, 51, 67, 76, 51] {
         assert_eq!(press(&mut rt, vk), None);
     }

@@ -27,6 +27,7 @@ use phrases::Picker;
 
 const MIXED_INPUT_FILE: &str = "mixed-input.txt";
 const PREDICTION_FILE: &str = "prediction.txt";
+const HISTORY_LIMIT: usize = 64;
 
 pub fn read_mixed_input(dir: &Path) -> std::io::Result<bool> {
     storage::read_switch(dir, MIXED_INPUT_FILE)
@@ -152,6 +153,11 @@ impl Engine {
 
     /// 私密期間打過的句子整句都不學，直到這句送出或清掉。
     pub fn set_private(&mut self, private: bool) {
+        if private && !self.composition.history.is_empty() {
+            self.composition.history.clear();
+            self.composition.invalidate();
+            self.reset_predictions();
+        }
         self.private = private || (self.private && !self.composition.is_empty());
     }
 
@@ -200,6 +206,10 @@ impl Engine {
             Action::Escape => {
                 if self.prediction_cursor.is_none() && self.candidates.take().is_none() {
                     self.composition.pending.clear();
+                    self.composition.invalidate();
+                    if self.composition.is_empty() {
+                        self.composition.history.clear();
+                    }
                 }
                 self.dismiss_predictions();
             }
@@ -214,6 +224,7 @@ impl Engine {
                     self.composition.backspace();
                     if self.composition.is_empty() {
                         self.english_segment = false;
+                        self.composition.history.clear();
                     }
                 }
             }
@@ -526,6 +537,8 @@ impl Engine {
     fn set_auto_select(&mut self, value: bool) {
         if self.composition.auto_select != value {
             self.composition.auto_select = value;
+            self.composition.history.clear();
+            self.composition.invalidate();
             self.candidates = None;
             self.reset_predictions();
         }
@@ -585,7 +598,15 @@ impl Engine {
         if let Some(punctuation) = punctuation {
             text.push_str(punctuation);
         }
+        let mut history = std::mem::take(&mut self.composition.history);
+        if !self.private && self.auto_select() {
+            history.push_str(&text);
+            if let Some((offset, _)) = history.char_indices().rev().nth(HISTORY_LIMIT - 1) {
+                history.drain(..offset);
+            }
+        }
         self.clear();
+        self.composition.history = history;
         conversion::output(&text, self.simplified).into_owned()
     }
 
@@ -604,7 +625,7 @@ impl Engine {
                     | Action::InsertAscii(_)
             )
         );
-        let moved = choices.as_ref().is_some_and(|choices| choices.cursor > 0);
+        let moved = choices.as_ref().is_some_and(|choices| choices.moved);
         if !typing || moved {
             self.candidates = choices;
         }

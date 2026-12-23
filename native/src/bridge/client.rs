@@ -14,6 +14,7 @@ struct Session {
     last: Packet,
     preview: Option<Preedit>,
     english_segment: bool,
+    committed: bool,
 }
 
 impl Drop for Session {
@@ -38,6 +39,7 @@ impl Session {
             last: Packet::new(),
             preview: None,
             english_segment: false,
+            committed: false,
         };
         session.wait(0, READY, 300)?;
         Ok(session)
@@ -70,6 +72,7 @@ impl Session {
         if op == PRESS || op == CLEAR {
             self.english_segment = false;
             self.preview = None;
+            self.committed = op == PRESS && text.is_some();
         }
         Ok(text)
     }
@@ -266,7 +269,11 @@ impl Runtime {
 
     pub fn clear(&mut self) {
         self.local.clear();
-        if self.remote.is_some() && (self.active() || self.flashing) {
+        if self
+            .remote
+            .as_ref()
+            .is_some_and(|session| session.committed || self.active() || self.flashing)
+        {
             let _ = self.request(CLEAR, 0, POINT::default());
         }
     }

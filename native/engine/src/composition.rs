@@ -1,5 +1,7 @@
 use std::{borrow::Cow, ops::Range};
 
+mod decoder;
+
 use crate::{
     bopomofo::Syllable,
     candidates,
@@ -9,6 +11,7 @@ use crate::{
 };
 
 const LITERAL: [u8; 2] = [0, 0];
+const PHRASE_SLOTS: usize = 4;
 const ASCII: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
 
 #[derive(Clone)]
@@ -21,6 +24,7 @@ pub struct Candidates {
     pub words: Vec<Word>,
     pub cursor: usize,
     pub expanded: bool,
+    pub moved: bool,
     pub clamped_from: Option<usize>,
 }
 
@@ -29,10 +33,12 @@ pub struct Composition {
     pub memory: crate::memory::Memory,
     pub auto_select: bool,
     pub pending: Syllable,
+    pub history: String,
     syllables: Vec<[u8; 2]>,
     fixed: Vec<Word>,
     selected: Vec<Word>,
     cursor: usize,
+    path: std::sync::OnceLock<Vec<Word>>,
 }
 
 impl Composition {
@@ -94,6 +100,7 @@ impl Composition {
     }
 
     fn insert_word(&mut self, keys: &[[u8; 2]], text: &'static str) {
+        self.invalidate();
         self.shift_selected(keys.len());
         let start = self.cursor;
         let end = start + keys.len();
@@ -221,6 +228,7 @@ impl Composition {
     }
 
     fn record_choice(&mut self, chosen: &Word) {
+        self.invalidate();
         self.selected.retain(|word| {
             word.span.end <= chosen.span.start || word.span.start >= chosen.span.end
         });
@@ -230,6 +238,7 @@ impl Composition {
     }
 
     pub fn reload_memory(&mut self, memory: crate::memory::Memory) {
+        self.invalidate();
         if !memory.enabled || self.memory.generation != memory.generation {
             self.selected.clear();
         }
@@ -360,6 +369,9 @@ impl Composition {
     }
 
     pub fn insert_component(&mut self, group: usize, value: u16) {
+        if self.cursor < self.syllables.len() {
+            self.invalidate();
+        }
         self.pending.insert(group, value);
     }
 
@@ -369,6 +381,7 @@ impl Composition {
             return false;
         }
         self.pending.clear();
+        self.invalidate();
         self.shift_selected(1);
         self.fixed.retain_mut(|word| {
             if word.span.start >= self.cursor {
@@ -383,6 +396,7 @@ impl Composition {
     }
 
     pub fn backspace(&mut self) {
+        self.invalidate();
         if self.pending.pop() || self.cursor == 0 {
             return;
         }
@@ -453,69 +467,71 @@ impl Composition {
                 words,
                 cursor: 0,
                 expanded: false,
+                moved: false,
                 clamped_from: None,
             };
         }
-        let end = self.target() + 1;
-        let begin = self.syllables[..end]
-            .iter()
-            .rposition(|key| *key == LITERAL)
-            .map_or(0, |index| index + 1)
-            .max(end.saturating_sub(MAX_SPAN));
-        let mut key = [0; MAX_SPAN * 2];
-        let mut choices = Vec::new();
-        let mut seen = std::collections::HashSet::<Cow<'static, str>>::new();
-        for (index, syllable) in self.syllables[begin..end].iter().enumerate() {
-            key[index * 2..index * 2 + 2].copy_from_slice(syllable);
-        }
-        for start in (begin..end).rev() {
-            let reading = &key[(start - begin) * 2..(end - begin) * 2];
-            if let Some(remembered) = self.memory.get_cow(reading) {
-                if seen.insert(remembered.clone()) {
-                    choices.push(Word {
-                        span: start..end,
-                        text: remembered,
-                    });
-                }
-            }
-            for (text, _) in dictionary::words(reading) {
-                if seen.insert(Cow::Borrowed(text)) {
-                    choices.push(Word {
-                        span: start..end,
-                        text: Cow::Borrowed(text),
-                    });
-                }
-            }
-        }
+        let target = self.target();
         let path = self.best_path();
-        let current = path
-            .iter()
-            .find(|word| word.span.contains(&(end - 1)))
-            .and_then(|word| word.character(end - 1));
-        if let Some(current) = current {
-            if let Some(index) = choices.iter().position(|word| word.text == current.text) {
-                choices.remove(index);
+        let mut phrases = Vec::new();
+        let mut singles = Vec::new();
+        let mut symbols = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for start in (target + 1).saturating_sub(MAX_SPAN)..=target {
+            for end in target + 1..=self.syllables.len().min(start + MAX_SPAN) {
+                let span = start..end;
+                let keys = &self.syllables[span.clone()];
+                if keys.contains(&LITERAL) {
+                    break;
+                }
+                let reading = keys.as_flattened();
+                let preferred = self.memory.get_cow(reading);
+                let current = text_in(&path, &span);
+                let options = preferred
+                    .iter()
+                    .cloned()
+                    .chain(dictionary::words(reading).map(|(text, _)| Cow::Borrowed(text)));
+                for text in options {
+                    if !seen.insert((start, end, text.clone())) {
+                        continue;
+                    }
+                    let showing = current.as_deref() == Some(text.as_ref());
+                    let remembered = preferred.as_ref() == Some(&text);
+                    let rank = if !self.auto_select && remembered {
+                        0
+                    } else if showing {
+                        1
+                    } else if remembered {
+                        2
+                    } else {
+                        3
+                    };
+                    let word = Word {
+                        span: span.clone(),
+                        text,
+                    };
+                    if span.len() == 1 {
+                        singles.push((rank, word));
+                    } else if word.text.chars().count() == span.len() {
+                        phrases.push((rank, word));
+                    } else {
+                        symbols.push(word);
+                    }
+                }
             }
-            choices.insert(0, current);
         }
-        if let Some(index) =
-            choices.iter().rposition(|word| {
-                !self.fixed.iter().any(|fixed| {
-                    fixed.span.end > word.span.start && fixed.span.start < word.span.end
-                }) && self
-                    .memory
-                    .get(self.syllables[word.span.clone()].as_flattened())
-                    == Some(word.text.as_ref())
-                    && (!self.auto_select
-                        || text_in(&path, &word.span).as_deref() == Some(word.text.as_ref()))
-            })
-        {
-            choices[..=index].rotate_right(1);
-        }
+        singles.sort_by_key(|(rank, _)| *rank);
+        phrases.sort_by_key(|(rank, word)| (*rank, std::cmp::Reverse(word.span.len())));
+        let mut phrases = phrases.into_iter().map(|(_, word)| word);
+        let mut choices: Vec<_> = phrases.by_ref().take(PHRASE_SLOTS).collect();
+        choices.extend(singles.into_iter().map(|(_, word)| word));
+        choices.extend(symbols);
+        choices.extend(phrases);
         Candidates {
             words: choices,
             cursor: 0,
             expanded: false,
+            moved: false,
             clamped_from: None,
         }
     }
@@ -527,31 +543,45 @@ impl Composition {
         let Some(chosen) = choices.words.get(index) else {
             return false;
         };
-        self.record_choice(chosen);
-        if chosen.span.len() == 1 {
-            let mut fixed = Vec::new();
-            for word in self.best_path() {
-                if !word.span.contains(&chosen.span.start) {
-                    fixed.push(word);
-                } else {
-                    fixed.extend(word.span.clone().filter_map(|index| word.character(index)));
-                }
-            }
-            self.fixed = fixed;
+        if number.is_none() && !choices.moved {
+            return true;
         }
+        let mut fixed = Vec::new();
+        for word in self.best_path() {
+            if word.span.end <= chosen.span.start || word.span.start >= chosen.span.end {
+                if self.fixed.iter().any(|w| w.span == word.span) {
+                    fixed.push(word);
+                }
+            } else {
+                fixed.extend(word.span.clone().filter_map(|index| word.character(index)));
+            }
+        }
+        self.record_choice(chosen);
+        self.fixed = fixed;
         self.fixed.retain(|word| {
             word.span.end <= chosen.span.start || word.span.start >= chosen.span.end
         });
         let position = self
             .fixed
             .partition_point(|word| word.span.start < chosen.span.start);
-        self.fixed.insert(position, chosen.clone());
+        if chosen.text.chars().count() == chosen.span.len() {
+            self.fixed.splice(
+                position..position,
+                chosen.span.clone().filter_map(|i| chosen.character(i)),
+            );
+        } else {
+            self.fixed.insert(position, chosen.clone());
+        }
         self.cursor = chosen.span.end;
         true
     }
 
+    pub fn invalidate(&mut self) {
+        self.path.take();
+    }
+
     fn best_path(&self) -> Vec<Word> {
-        self.best_path_inner(true)
+        self.path.get_or_init(|| self.best_path_inner(true)).clone()
     }
 
     fn best_path_inner(&self, use_fixed: bool) -> Vec<Word> {
@@ -643,6 +673,7 @@ impl Composition {
         result.reverse();
         if self.auto_select {
             self.rerank(&mut result, use_fixed);
+            return self.decode(&result, use_fixed);
         }
         result
     }
@@ -753,6 +784,7 @@ fn grid_needs_a_second_column_and_clamps_incomplete_columns() {
         words: vec![word.clone(); 9],
         cursor: 8,
         expanded: false,
+        moved: false,
         clamped_from: None,
     };
     assert!(list.grid_action(RIGHT, false, false).is_none());

@@ -118,6 +118,29 @@ final class InputSessionTests: XCTestCase {
         XCTAssertEqual(session.leave()?.commit, "中")
     }
 
+    func testCommittedContextFollowsOnlyTheSameClientAndCaret() {
+        let client = NSObject()
+        for action in ["continue", "leave", "password", "client", "caret", "arrow"] {
+            session.reset()
+            for code: UInt16 in [0, 32, 44, 22, 13, 32, 29, 49] { key(code) }
+            XCTAssertEqual(key(36).commit, "明天")
+            session.committed(in: client, caret: NSRange(location: 2, length: 0))
+            switch action {
+            case "leave": _ = session.leave()
+            case "password":
+                secure = true
+                XCTAssertNil(session.leave())
+                secure = false
+            case "client": session.checkContinuation(in: NSObject(), caret: NSRange(location: 2, length: 0))
+            case "caret": session.checkContinuation(in: client, caret: NSRange(location: 1, length: 0))
+            case "arrow": XCTAssertFalse(key(123).handled)
+            default: session.checkContinuation(in: client, caret: NSRange(location: 2, length: 0))
+            }
+            for code: UInt16 in [16, 25, 21, 9, 32, 47, 49] { key(code) }
+            XCTAssertEqual(engine.preedit?.text, action == "continue" ? "再修" : "在修", action)
+        }
+    }
+
     func testMovingIntoPasswordFieldNeverCommits() {
         for code: UInt16 in [23, 38, 44, 49] { key(code) }
         secure = true
