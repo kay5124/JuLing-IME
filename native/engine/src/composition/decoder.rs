@@ -144,6 +144,9 @@ fn association(ch: char, anchors: &[(char, f64)]) -> f64 {
 impl Composition {
     pub(super) fn decode(&self, seed: &[Word], use_fixed: bool) -> Vec<Word> {
         let len = self.syllables.len();
+        if len == 1 && self.history.is_empty() {
+            return seed.to_vec();
+        }
         let mut anchors: Vec<_> = self
             .history
             .chars()

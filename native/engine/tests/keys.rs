@@ -582,6 +582,23 @@ fn distant_context_survives_multiple_commits_but_not_clear() {
 }
 
 #[test]
+fn a_lone_syllable_without_context_keeps_the_dictionary_default() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    for keys in ["5j ", "g4", "u4", "y94", "ru4", "5p ", "vu,3", "xu3"] {
+        engine.clear();
+        type_keys(&mut engine, keys);
+        let automatic = engine.view();
+        engine.toggle_auto_select();
+        assert_eq!(automatic, engine.view(), "{keys}");
+        engine.toggle_auto_select();
+    }
+    engine.clear();
+    type_keys(&mut engine, "5j ");
+    assert_eq!(engine.view(), "朱");
+}
+
+#[test]
 fn everyday_phrases_resist_sparse_context_and_keep_default_pronouns() {
     let dir = DataDir::new();
     let mut engine = dir.engine();
