@@ -13,6 +13,7 @@ mod edit;
 pub use bridge::{serve, serve_with_startup};
 mod installed;
 mod menu;
+mod mode;
 mod popup;
 mod profile;
 mod registration;

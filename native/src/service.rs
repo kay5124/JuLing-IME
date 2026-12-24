@@ -107,6 +107,21 @@ impl State {
                 self.retry_icon.set(allow_retry);
             }
         }
+        if self.publish_mode().is_err() {
+            self.retry_icon.set(allow_retry);
+        }
+    }
+
+    /// 寫入時會通知其他程式，過程中不能借用任何 RefCell。
+    fn publish_mode(&self) -> Result<()> {
+        if self.secure.get() {
+            return Ok(());
+        }
+        let manager = self.manager.borrow().clone();
+        let Some(manager) = manager else {
+            return Ok(());
+        };
+        crate::mode::publish(&manager, self.client.get(), self.bar_mode()?)
     }
 
     pub fn change_language(&self) {
@@ -276,6 +291,8 @@ impl ITfTextInputProcessor_Impl for Tip_Impl {
                 }
             }
         }
+        // 啟用時不一定會收到焦點通知，先對外寫一次目前狀態。
+        self.state.refresh();
         Ok(())
     }
     fn Deactivate(&self) -> Result<()> {

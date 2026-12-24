@@ -1,6 +1,7 @@
 use super::*;
 mod language;
 mod leaving;
+mod published;
 
 #[derive(Default)]
 struct Document {
@@ -409,38 +410,64 @@ unsafe fn check_english_passthrough(ctx: &ITfContext, client: u32, doc: &Documen
     Ok(())
 }
 
+struct Host {
+    tm: ITfThreadMgr,
+    client: u32,
+    doc: Rc<Document>,
+    manager: ITfDocumentMgr,
+    ctx: ITfContext,
+}
+
+/// 呼叫前需先 CoInitializeEx。
+unsafe fn open_document() -> Result<Host> {
+    let tm: ITfThreadMgr = CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)?;
+    let mut client = 0;
+    tm.cast::<ITfThreadMgrEx>()?
+        .ActivateEx(&mut client, TF_TMAE_NOACTIVATETIP)?;
+    let doc = Rc::new(Document::default());
+    doc.text.replace("前後".encode_utf16().collect());
+    doc.selection.set(TS_SELECTION_ACP {
+        acpStart: 1,
+        acpEnd: 1,
+        ..Default::default()
+    });
+    let store: ITextStoreACP = TextStore {
+        doc: doc.clone(),
+        sink: RefCell::default(),
+    }
+    .into();
+    let manager = tm.CreateDocumentMgr()?;
+    let mut context = None;
+    let mut cookie = 0;
+    manager.CreateContext(
+        client,
+        0,
+        &store.cast::<IUnknown>()?,
+        &mut context,
+        &mut cookie,
+    )?;
+    let ctx = context.unwrap();
+    manager.Push(&ctx)?;
+    Ok(Host {
+        tm,
+        client,
+        doc,
+        manager,
+        ctx,
+    })
+}
+
 #[test]
 fn real_tsf_composition_in_middle_of_existing_text() -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let tm: ITfThreadMgr = CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)?;
-        let mut client = 0;
-        tm.cast::<ITfThreadMgrEx>()?
-            .ActivateEx(&mut client, TF_TMAE_NOACTIVATETIP)?;
-        let doc = Rc::new(Document::default());
-        doc.text.replace("前後".encode_utf16().collect());
-        doc.selection.set(TS_SELECTION_ACP {
-            acpStart: 1,
-            acpEnd: 1,
-            ..Default::default()
-        });
-        let store: ITextStoreACP = TextStore {
-            doc: doc.clone(),
-            sink: RefCell::default(),
-        }
-        .into();
-        let manager = tm.CreateDocumentMgr()?;
-        let mut context = None;
-        let mut cookie = 0;
-        manager.CreateContext(
+        let Host {
+            tm,
             client,
-            0,
-            &store.cast::<IUnknown>()?,
-            &mut context,
-            &mut cookie,
-        )?;
-        let ctx = context.unwrap();
-        manager.Push(&ctx)?;
+            doc,
+            manager,
+            ctx,
+        } = open_document()?;
         assert!(inspect(&ctx, client, true).is_ok());
         language::check_language_bar(&ctx, client)?;
         check_english_passthrough(&ctx, client, &doc)?;
