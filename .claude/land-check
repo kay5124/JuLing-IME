@@ -17,9 +17,11 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   bash -n macos/Scripts/build.sh macos/Scripts/install.sh macos/Scripts/uninstall.sh macos/Scripts/package-dmg.sh macos/Scripts/sign-release.sh macos/Scripts/publish.sh macos/Scripts/release.sh macos/Scripts/test-install.sh macos/Scripts/package-installer.sh macos/Scripts/test-installer.sh macos/Installer/web-install.sh
   bash macos/Scripts/build.sh
   bash macos/Scripts/package-dmg.sh
-  bash macos/Scripts/package-installer.sh
+  # /usr/bin 的 python3、git 等轉接程式會把 SDKROOT 設成沒有 SwiftUI 巨集的這一套，打包不能受影響。
+  tools_sdk=$(DEVELOPER_DIR=/Library/Developer/CommandLineTools xcrun --show-sdk-path)
+  SDKROOT="$tools_sdk" bash macos/Scripts/package-installer.sh
   bash macos/Scripts/test-install.sh
-  bash macos/Scripts/test-installer.sh
+  SDKROOT="$tools_sdk" bash macos/Scripts/test-installer.sh
   exit 0
 fi
 powershell.exe -NonInteractive -NoProfile -File tests/release.ps1

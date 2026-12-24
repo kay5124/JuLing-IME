@@ -6,7 +6,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/juling-installer-test.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 fail() { echo "$1" >&2; exit 1; }
 
-swiftc -swift-version 5 macos/Installer/Installer{Model,View}.swift \
+xcrun --sdk macosx swiftc -swift-version 5 macos/Installer/Installer{Model,View}.swift \
     macos/Sources/JuLingSettings/{Theme,Controls,Notice}.swift macos/Tests/InstallerChecks/main.swift -o "$work/checks"
 mkdir "$work/output"
 "$work/checks" "$PWD/dist/句翎注音.app" "$work/output"

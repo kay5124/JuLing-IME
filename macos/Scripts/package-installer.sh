@@ -17,7 +17,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 binaries=()
 pids=()
 for cpu in $(lipo -archs "$launcher/Contents/MacOS/JuLingLauncher"); do
-    swiftc -O -swift-version 5 -target "$cpu-apple-macosx13.0" macos/Installer/*.swift \
+    xcrun --sdk macosx swiftc -O -swift-version 5 -target "$cpu-apple-macosx13.0" macos/Installer/*.swift \
         macos/Sources/JuLingSettings/{Theme,Controls,Notice}.swift -o "$work/installer-$cpu" &
     pids+=($!)
     binaries+=("$work/installer-$cpu")
