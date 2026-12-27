@@ -53,7 +53,8 @@ public enum CandidateWindowPositioner {
         let values = [
             anchorRect.origin.x, anchorRect.origin.y, anchorRect.size.width, anchorRect.size.height,
         ]
-        guard values.allSatisfy(\.isFinite), !anchorRect.isInfinite, anchorRect != .zero else {
+        guard values.allSatisfy(\.isFinite), !anchorRect.isInfinite, anchorRect.height > 0,
+              anchorRect.origin != .zero else {
             return false
         }
         let point = CGPoint(x: anchorRect.midX, y: anchorRect.midY)

@@ -5,6 +5,11 @@ if [[ ! -f vendor/McBopomofoWeb/src/McBopomofo/WebData.ts ]]; then
   exit 1
 fi
 if [[ "$(uname -s)" == "Darwin" ]]; then
+  if sed -n '/override func menu()/,/^    }$/p' macos/Sources/JuLingIME/JuLingInputController.swift |
+    grep -nE 'refreshMode|SettingsBackend|contentsOf'; then
+    echo '系統每次更新組字都會呼叫 menu()，不可在裡面讀檔；設定變更請靠 preferencesChangedNotification 更新。'
+    exit 1
+  fi
   cargo fmt --manifest-path native/Cargo.toml --all -- --check
   cargo clippy --locked --manifest-path native/engine/Cargo.toml --all-targets -- -D warnings
   cargo clippy --locked --manifest-path native/ffi/Cargo.toml --all-targets -- -D warnings

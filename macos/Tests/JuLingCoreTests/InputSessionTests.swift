@@ -222,7 +222,7 @@ final class InputSessionTests: XCTestCase {
         modifier(56)
         XCTAssertFalse(session.english)
         XCTAssertFalse(engine.englishSegment)
-        XCTAssertEqual(engine.preedit?.text, "A")
+        XCTAssertNil(engine.preedit)
         modifier(60, .shift)
         session.reset()
         modifier(60)
@@ -294,15 +294,18 @@ final class InputSessionTests: XCTestCase {
         XCTAssertTrue(key(48).handled)
         XCTAssertEqual(session.selectCandidate(0).commit, "回覆一")
 
-        // 單純打標點符號也保留組字底線，按 Enter 才送出
+        // 沒有組字時，標點和大寫英文直接送出，不留底線
         try backend.saveFullWidth(true)
         engine.refreshMode()
-        let standalone = key(43, .shift) // Shift + , -> ，
-        XCTAssertTrue(standalone.handled)
-        XCTAssertNil(standalone.commit)
-        XCTAssertEqual(engine.preedit?.text, "，")
-        XCTAssertEqual(key(36).commit, "，")
-        XCTAssertNil(engine.preedit)
+        for (code, flags, text) in [(43, .shift, "，"), (33, [], "「"), (0, .shift, "A"), (34, .shift, "I")]
+            as [(UInt16, NSEvent.ModifierFlags, String)] {
+            let standalone = key(code, flags)
+            XCTAssertTrue(standalone.handled)
+            XCTAssertEqual(standalone.commit, text)
+            XCTAssertNil(engine.preedit)
+            XCTAssertTrue(engine.popupText().isEmpty)
+            XCTAssertFalse(key(36).handled, "Enter 直接交給應用程式")
+        }
 
         // 中文 + 混打英文 + 空白 + 標點全程保留底線直到 Enter
         for code: UInt16 in [23, 38, 44, 49] { key(code) } // 中
@@ -334,24 +337,55 @@ final class InputSessionTests: XCTestCase {
         XCTAssertEqual(modifier(0, .capsLock).status, "全形 · 大寫")
         XCTAssertEqual(modifier(0, []).status, "全形")
 
-        // Option + 標點與 Control + 標點相同（預設全形與切換半形皆保留底線，不誤攔 Option+字母/方向鍵）
+        // Option + 標點與 Control + 標點相同（沒有組字時直接送出，組字中保留底線；不誤攔 Option+字母/方向鍵）
         XCTAssertTrue(engine.fullWidth)
         XCTAssertFalse(key(0, .option).handled)    // Option + A 放行
         XCTAssertFalse(key(123, .option).handled)  // Option + Left 放行
-        XCTAssertTrue(key(43, .option).handled)    // Option + , -> ，
-        XCTAssertTrue(key(47, .option).handled)    // Option + . -> 。
-        XCTAssertTrue(key(39, .option).handled)    // Option + ' -> 、
-        XCTAssertTrue(key(44, .option).handled)    // Option + / -> ？
-        XCTAssertTrue(key(41, .option).handled)    // Option + ; -> ；（不誤開話術）
-        XCTAssertTrue(key(18, [.option, .shift]).handled) // Option + Shift + 1 -> ！
-        XCTAssertEqual(engine.preedit?.text, "，。、？；！")
-        XCTAssertEqual(key(36).commit, "，。、？；！")
+        let marks: [(UInt16, NSEvent.ModifierFlags, String)] = [
+            (43, .option, "，"), (47, .option, "。"), (39, .option, "、"), (44, .option, "？"),
+            (41, .option, "；"), (18, [.option, .shift], "！"),
+        ]
+        for (code, flags, text) in marks {
+            XCTAssertEqual(key(code, flags).commit, text)
+            XCTAssertNil(engine.preedit)
+        }
+        for code: UInt16 in [23, 38, 44, 49] { key(code) }
+        for (code, flags, _) in marks { XCTAssertNil(key(code, flags).commit) }
+        XCTAssertEqual(engine.preedit?.text, "中，。、？；！")
+        XCTAssertEqual(key(36).commit, "中，。、？；！")
 
         try backend.saveFullWidth(false)
         engine.refreshMode()
-        XCTAssertTrue(key(43, .option).handled)
-        XCTAssertTrue(key(41, .option).handled)
-        XCTAssertEqual(engine.preedit?.text, ",;")
-        XCTAssertEqual(key(36).commit, ",;")
+        XCTAssertEqual(key(43, .option).commit, ",")
+        XCTAssertEqual(key(41, .option).commit, ";")
+        XCTAssertNil(engine.preedit)
+    }
+
+    /// Ray 2026-12-27 決定各視窗分開記，一處切英文不影響別處。
+    func testLanguageStaysSeparateForEachInputField() {
+        let other = InputSessionCoordinator(engine: JuLingEngineClient(dataDirectory: directory)) { false }
+        modifier(56, .shift)
+        modifier(56)
+        XCTAssertTrue(session.english)
+        XCTAssertFalse(other.english)
+        XCTAssertTrue(other.handle(keyCode: 23, flags: [], flagsChanged: false).handled)
+        session.reset()
+        XCTAssertTrue(session.english, "離開再回來仍維持原本的模式")
+    }
+
+    func testOnlyAQuickShiftTapSwitchesLanguage() {
+        var sincePointer = TimeInterval.infinity
+        let session = InputSessionCoordinator(engine: engine, sincePointer: { sincePointer }) { false }
+        func tap(_ duration: TimeInterval) -> InputResult {
+            _ = session.handle(keyCode: 56, flags: .shift, flagsChanged: true, at: 100)
+            return session.handle(keyCode: 56, flags: [], flagsChanged: true, at: 100 + duration)
+        }
+        XCTAssertFalse(tap(0.8).handled, "按住很久再放開不切換")
+        sincePointer = 0.1
+        XCTAssertFalse(tap(0.3).handled, "按住 Shift 點滑鼠選取不切換")
+        XCTAssertFalse(session.english)
+        sincePointer = 0.4
+        XCTAssertTrue(tap(0.3).handled, "按下前的點擊不影響")
+        XCTAssertTrue(session.english)
     }
 }

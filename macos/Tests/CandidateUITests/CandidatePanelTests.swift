@@ -84,6 +84,67 @@ final class CandidatePanelTests: XCTestCase {
         XCTAssertEqual(controller.panel.frame.minX, 700)
     }
 
+    /// 電腦忙碌時，程式常在剛組字的瞬間回報不了游標；候選不能因此消失。
+    func testCandidatesSurviveAProgramThatCannotReportTheCaretYet() {
+        var pending: [@MainActor () -> Void] = []
+        let screen = screen
+        let controller = CandidatePanelController(environment: .init(
+            screens: { [CandidateScreen(frame: screen, visibleFrame: screen)] },
+            mouseLocation: { CGPoint(x: 700, y: 450) },
+            orderFront: { _ in },
+            after: { _, action in pending.append(action) }
+        ))
+        func runPending() {
+            let actions = pending
+            pending = []
+            actions.forEach { $0() }
+        }
+        let field = NSObject()
+        var caret = CGRect.zero
+        func present(_ owner: NSObject, needsCaret: Bool = false) {
+            controller.present(viewModel: Samples.words(), for: owner, needsCaret: needsCaret) { caret }
+        }
+
+        present(field)
+        XCTAssertFalse(controller.isPresented, "第一次查不到先等一下，不閃到滑鼠旁")
+        caret = anchor
+        runPending()
+        XCTAssertTrue(controller.isPresented)
+        XCTAssertEqual(controller.panel.frame.minX, 300)
+        XCTAssertTrue(pending.isEmpty)
+
+        controller.hide(for: field)
+        caret = .zero
+        present(field)
+        XCTAssertTrue(controller.isPresented, "同一個輸入框沿用上次位置")
+        XCTAssertEqual(controller.panel.frame.minX, 300)
+        caret = anchor.offsetBy(dx: 40, dy: 0)
+        runPending()
+        XCTAssertEqual(controller.panel.frame.minX, 340)
+
+        caret = .zero
+        let other = NSObject()
+        present(other)
+        XCTAssertFalse(controller.isPresented, "別的輸入框不沿用位置")
+        controller.hide(for: field)
+        controller.leave(field)
+        runPending()
+        runPending()
+        XCTAssertTrue(controller.isPresented, "一直查不到就放滑鼠旁，不消失")
+        XCTAssertEqual(controller.panel.frame.minX, 700)
+        controller.leave(other)
+        XCTAssertFalse(controller.isPresented)
+
+        present(field)
+        controller.hide(for: field)
+        runPending()
+        XCTAssertFalse(controller.isPresented, "收起後補查不能再冒出來")
+        present(field, needsCaret: true)
+        runPending()
+        runPending()
+        XCTAssertFalse(controller.isPresented, "純提示查不到游標就不顯示")
+    }
+
     func testClickReportsRowIndexAcrossGroups() throws {
         let controller = makeController()
         var picked: [Int] = []

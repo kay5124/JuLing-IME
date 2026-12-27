@@ -1,6 +1,10 @@
 import AppKit
 
 public struct ShiftToggleTracker {
+    /// 按住超過這個時間就不算「單按」，與 Rime 的切換時限相同。
+    static let tapLimit: TimeInterval = 0.5
+
+    private var pressedAt: TimeInterval = 0
     private var pending = false
     private var pendingKey: CGKeyCode?
     private var held = false
@@ -28,7 +32,11 @@ public struct ShiftToggleTracker {
         return current
     }
 
-    public mutating func flagsChanged(_ key: CGKeyCode, _ flags: NSEvent.ModifierFlags) -> Bool {
+    /// `sincePointer` 是距離上次點滑鼠或捲動的秒數；按住 Shift 選取文字不算單按。
+    public mutating func flagsChanged(
+        _ key: CGKeyCode, _ flags: NSEvent.ModifierFlags,
+        at time: TimeInterval = 0, sincePointer: () -> TimeInterval = { .infinity }
+    ) -> Bool {
         let mods = flags.intersection([.shift, .control, .option, .command])
         let shiftOnly = mods == [.shift]
         let isShiftDown = flags.contains(.shift)
@@ -47,6 +55,7 @@ public struct ShiftToggleTracker {
         if shiftOnly {
             if !held {
                 pending = true
+                pressedAt = time
                 pendingKey = key != 0 ? key : nil
             } else if pending, let first = pendingKey, key != 0, key != first {
                 // 同時按下左右雙側 Shift 取消單按切換
@@ -56,7 +65,8 @@ public struct ShiftToggleTracker {
             return false
         }
         if !isShiftDown {
-            let triggered = pending
+            let duration = time - pressedAt
+            let triggered = pending && duration <= Self.tapLimit && sincePointer() > duration
             pending = false
             pendingKey = nil
             return triggered

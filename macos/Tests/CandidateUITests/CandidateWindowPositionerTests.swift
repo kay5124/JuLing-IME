@@ -80,6 +80,8 @@ final class CandidateWindowPositionerTests: XCTestCase {
             CandidateWindowPositioner.isUsable(rect, in: screens)
         }
         XCTAssertFalse(usable(.zero))
+        XCTAssertFalse(usable(CGRect(x: 0, y: 0, width: 1, height: 18)))
+        XCTAssertFalse(usable(CGRect(x: 300, y: 500, width: 2, height: 0)))
         XCTAssertFalse(usable(.null))
         XCTAssertFalse(usable(.infinite))
         XCTAssertFalse(usable(CGRect(x: -9000, y: 100, width: 2, height: 20)))

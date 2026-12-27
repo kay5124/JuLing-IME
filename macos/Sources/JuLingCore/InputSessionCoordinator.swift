@@ -13,12 +13,16 @@ public final class InputSessionCoordinator {
     public private(set) var english = false
     private var tracker = ShiftToggleTracker()
     private let secureInputChecker: () -> Bool
+    private let sincePointer: () -> TimeInterval
     private var secureWhileTyping = false
     private weak var lastClient: AnyObject?
     private var lastCaret: NSRange?
 
-    public init(engine: JuLingEngineClient, secureInputChecker: @escaping () -> Bool) {
+    public init(engine: JuLingEngineClient,
+                sincePointer: @escaping () -> TimeInterval = { .infinity },
+                secureInputChecker: @escaping () -> Bool) {
         self.engine = engine
+        self.sincePointer = sincePointer
         self.secureInputChecker = secureInputChecker
     }
 
@@ -88,12 +92,12 @@ public final class InputSessionCoordinator {
     }
 
     public func handle(keyCode: CGKeyCode, flags: NSEvent.ModifierFlags, flagsChanged: Bool,
-                       repeating: Bool = false) -> InputResult {
+                       repeating: Bool = false, at time: TimeInterval = 0) -> InputResult {
         noteSecureInput()
         let caps = flags.contains(.capsLock)
         if flagsChanged {
             let capsChanged = tracker.capsLockChanged(keyCode, flags)
-            if tracker.flagsChanged(keyCode, flags) { return shiftReleased() }
+            if tracker.flagsChanged(keyCode, flags, at: time, sincePointer: sincePointer) { return shiftReleased() }
             if capsChanged {
                 return InputResult(status: engine.widthLabel + (caps ? " · 大寫" : ""))
             }

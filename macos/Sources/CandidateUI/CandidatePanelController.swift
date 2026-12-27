@@ -40,6 +40,11 @@ public final class CandidatePanelController: CandidateWindowPresenting {
         var screens: @MainActor () -> [CandidateScreen]
         var mouseLocation: @MainActor () -> CGPoint
         var orderFront: @MainActor (NSPanel) -> Void
+        var after: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, action in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                MainActor.assumeIsolated { action() }
+            }
+        }
 
         static let live = Environment(
             screens: {
@@ -54,9 +59,16 @@ public final class CandidatePanelController: CandidateWindowPresenting {
     private(set) var panel: CandidatePanel
     private(set) var isPresented = false
     private let environment: Environment
-    /// 這次顯示期間最後一個可信的游標位置。
+    /// 這次顯示期間使用的位置，可能是滑鼠旁。
     private var lastAnchor: CGRect?
+    /// 程式真的回報過的游標位置；收起候選窗後仍保留，直到離開輸入框。
+    private var knownCaret: CGRect?
+    private weak var owner: AnyObject?
+    private var request: UInt64 = 0
     private var contrastObserver: NSObjectProtocol?
+
+    /// 程式忙碌時，剛送出組字的瞬間常還查不到游標，隔一下再問。
+    static let caretRetryDelays: [TimeInterval] = [0.03, 0.1]
 
     public convenience init() {
         self.init(environment: .live)
@@ -79,6 +91,52 @@ public final class CandidatePanelController: CandidateWindowPresenting {
         if let contrastObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(contrastObserver)
         }
+    }
+
+    /// 多個輸入框共用同一個候選窗，最後要求顯示的輸入框擁有它。
+    /// `needsCaret` 為真時，查不到游標就不顯示，不退到滑鼠旁。
+    public func present(
+        viewModel: CandidateViewModel, for owner: AnyObject, needsCaret: Bool = false,
+        caret: @escaping @MainActor () -> CGRect
+    ) {
+        if self.owner !== owner {
+            hide()
+            knownCaret = nil
+            self.owner = owner
+        }
+        request &+= 1
+        place(viewModel, request: request, attempt: 0, needsCaret: needsCaret, caret: caret)
+    }
+
+    private func place(
+        _ viewModel: CandidateViewModel, request: UInt64, attempt: Int, needsCaret: Bool,
+        caret: @escaping @MainActor () -> CGRect
+    ) {
+        let rect = caret()
+        let usable = CandidateWindowPositioner.isUsable(rect, in: environment.screens())
+        let retries = Self.caretRetryDelays
+        if usable { knownCaret = rect }
+        if usable || (!needsCaret && (knownCaret != nil || isPresented || attempt == retries.count)) {
+            show(viewModel: viewModel, anchorRect: knownCaret ?? .zero)
+        }
+        guard !usable, attempt < retries.count else { return }
+        environment.after(retries[attempt]) { [weak self] in
+            guard let self, self.request == request else { return }
+            self.place(viewModel, request: request, attempt: attempt + 1, needsCaret: needsCaret, caret: caret)
+        }
+    }
+
+    /// 只有擁有者能收起候選窗，晚到的舊輸入框不會關掉新輸入框的候選。
+    public func hide(for owner: AnyObject) {
+        guard self.owner === owner else { return }
+        hide()
+    }
+
+    public func leave(_ owner: AnyObject) {
+        guard self.owner === owner else { return }
+        hide()
+        knownCaret = nil
+        self.owner = nil
     }
 
     public func show(viewModel: CandidateViewModel, anchorRect: CGRect) {
@@ -114,6 +172,7 @@ public final class CandidatePanelController: CandidateWindowPresenting {
     }
 
     public func hide() {
+        request &+= 1
         isPresented = false
         lastAnchor = nil
         panel.orderOut(nil)

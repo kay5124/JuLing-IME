@@ -8,21 +8,22 @@ import JuLingModels
 @objc(JuLingInputController)
 final class JuLingInputController: IMKInputController {
     private let engine = JuLingEngineClient()
-    private lazy var session = InputSessionCoordinator(engine: engine) { IsSecureEventInputEnabled() }
+    private lazy var session = InputSessionCoordinator(
+        engine: engine,
+        sincePointer: {
+            [CGEventType.leftMouseDown, .rightMouseDown]
+                .map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }
+                .min() ?? .infinity
+        },
+        secureInputChecker: { IsSecureEventInputEnabled() }
+    )
     private var epoch: UInt64 = 0
     private var marked = false
     private var active = false
     private var observing = false
     private let replacement = NSRange(location: NSNotFound, length: 0)
 
-    @MainActor private lazy var panel: CandidatePanelController = {
-        let panel = CandidatePanelController()
-        panel.onSelectCandidate = { [weak self] index in
-            guard let self, self.active, let client = self.client() else { return }
-            self.apply(self.session.selectCandidate(index), client)
-        }
-        return panel
-    }()
+    @MainActor private static let panel = CandidatePanelController()
 
     override func recognizedEvents(_ sender: Any!) -> Int {
         Int(NSEvent.EventTypeMask([.keyDown, .flagsChanged]).rawValue)
@@ -34,10 +35,12 @@ final class JuLingInputController: IMKInputController {
                 discard()
                 return false
             }
+            active = true
             session.checkContinuation(in: client, caret: client.selectedRange())
             let result = session.handle(keyCode: event.keyCode, flags: event.modifierFlags,
                                         flagsChanged: event.type == .flagsChanged,
-                                        repeating: event.type == .keyDown && event.isARepeat)
+                                        repeating: event.type == .keyDown && event.isARepeat,
+                                        at: event.timestamp)
             apply(result, client)
             return result.handled
         }
@@ -55,6 +58,19 @@ final class JuLingInputController: IMKInputController {
             observing = true
         }
         engine.refreshMode()
+        MainActor.assumeIsolated { remindEnglish() }
+    }
+
+    /// 選單列圖示不分中英，切回輸入框時若仍是英文模式，在游標旁提示一次。
+    @MainActor private func remindEnglish() {
+        guard session.english, engine.preedit == nil else { return }
+        epoch &+= 1
+        let generation = epoch
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, self.epoch == generation, self.active, self.session.english,
+                  let client = self.client() else { return }
+            self.present("", status: "英", client, needsCaret: true)
+        }
     }
 
     @objc private func settingsChanged(_ notification: Notification) {
@@ -82,6 +98,7 @@ final class JuLingInputController: IMKInputController {
     override func deactivateServer(_ sender: Any!) {
         active = false
         commitComposition(sender)
+        MainActor.assumeIsolated { Self.panel.leave(self) }
         super.deactivateServer(sender)
     }
 
@@ -100,7 +117,7 @@ final class JuLingInputController: IMKInputController {
 
     @MainActor private func hide() {
         epoch &+= 1
-        panel.hide()
+        Self.panel.hide(for: self)
     }
 
     @MainActor private func finish(_ client: IMKTextInput) {
@@ -156,15 +173,30 @@ final class JuLingInputController: IMKInputController {
             replaceMarkedText(nil, client)
         }
         let text = engine.popupText()
-        guard !text.isEmpty || status != nil else { return panel.hide() }
+        guard !text.isEmpty || status != nil else { return Self.panel.hide(for: self) }
+        present(text, status: status, client)
+    }
+
+    @MainActor private func caretRect(_ client: IMKTextInput) -> NSRect {
         var rect = NSRect.zero
-        _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
-        guard rect.origin.x.isFinite, rect.origin.y.isFinite, rect.size.height.isFinite,
-              rect.size.width.isFinite, rect.size.height > 0, rect.origin != .zero,
-              NSScreen.screens.contains(where: { $0.frame.contains(rect.origin) }) else { return panel.hide() }
+        for index in Set([0, max(0, (engine.preedit?.text.utf16.count ?? 0) - 1)]).sorted() {
+            _ = client.attributes(forCharacterIndex: index, lineHeightRectangle: &rect)
+            if rect.height > 0, rect.origin != .zero { break }
+        }
+        return rect
+    }
+
+    @MainActor private func present(_ text: String, status: String?, _ client: IMKTextInput,
+                                    needsCaret: Bool = false) {
         var view = PopupViewParser.parse(text, horizontal: engine.horizontal)
         if let status { view.status = status }
-        panel.show(viewModel: view, anchorRect: rect)
+        Self.panel.onSelectCandidate = { [weak self] index in
+            guard let self, let client = self.client() else { return }
+            self.apply(self.session.selectCandidate(index), client)
+        }
+        Self.panel.present(viewModel: view, for: self, needsCaret: needsCaret) { [weak self] in
+            self?.caretRect(client) ?? .zero
+        }
         if status != nil {
             let generation = epoch
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in
@@ -188,8 +220,8 @@ final class JuLingInputController: IMKInputController {
         var result: NSMenu?
         MainActor.assumeIsolated {
             let menu = NSMenu()
+            // 系統每次更新組字都會重取選單，這裡不可讀檔；設定變更靠通知更新。
             menu.autoenablesItems = false
-            engine.refreshMode()
             func item(_ tag: Int, _ title: String, _ checked: Bool = false) {
                 let entry = menu.addItem(withTitle: title, action: #selector(menuAction(_:)), keyEquivalent: "")
                 entry.tag = tag
@@ -227,6 +259,7 @@ final class JuLingInputController: IMKInputController {
             return
         case 3:
             replaceMarkedText(session.toggleLanguage().commit, client)
+            return render(client, status: session.english ? "英" : "中")
         case 4: engine.toggleAutoSelect()
         case 5:
             engine.toggleWidth()
