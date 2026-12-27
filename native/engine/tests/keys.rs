@@ -731,6 +731,37 @@ fn committed_context_is_temporary_and_never_crosses_private_input() {
     }
 }
 
+/// 背景瀏覽器停在密碼欄會讓全系統突然變成私密狀態，打到一半的句子不能跟著變。
+#[test]
+fn turning_private_mid_sentence_changes_nothing_on_screen() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "au/6wu0 ");
+    key(&mut engine, ENTER);
+    type_keys(&mut engine, "y94vu. ");
+    engine.set_private(true);
+    assert_eq!(engine.view(), "再修");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("再修"));
+    engine.set_private(false);
+    type_keys(&mut engine, "y94vu. ");
+    assert_eq!(engine.view(), "在修", "私密句子結束後前文要清掉");
+
+    engine.clear();
+    type_keys(&mut engine, "au/6wu0 ");
+    key(&mut engine, ENTER);
+    type_keys(&mut engine, "5j/ ");
+    key(&mut engine, TAB);
+    let list = engine.inline_popup();
+    let first = list.lines().find_map(|line| line.strip_prefix("▶ 1. "));
+    let first = first.unwrap().to_owned();
+    engine.set_private(true);
+    assert_eq!(engine.inline_popup(), list, "預測清單不能消失");
+    assert_eq!(key(&mut engine, b'1'.into()), None);
+    assert_eq!(engine.preedit().unwrap().text, first);
+    key(&mut engine, ENTER);
+    assert!(!dir.0.join("selection-memory.txt").exists());
+}
+
 #[test]
 fn contextual_homophones_stay_in_the_preview_and_commit() {
     let dir = DataDir::new();
@@ -1079,10 +1110,9 @@ fn backspace_cancel_and_punctuation_preserve_text() {
     assert_eq!(engine.press(0xBE, false, true), None);
     assert_preedit(&engine, "注音，。", 4, 4);
     assert_eq!(key(&mut engine, ENTER).as_deref(), Some("注音，。"));
-    // 單純打標點也保留組字底線，按 Enter 才確認。
-    assert_eq!(engine.press(0xBE, false, true), None);
-    assert_preedit(&engine, "。", 1, 1);
-    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("。"));
+    // 沒有組字時，標點直接送出，不留底線。
+    assert_eq!(engine.press(0xBE, false, true).as_deref(), Some("。"));
+    assert_eq!(engine.preedit(), None);
     type_keys(&mut engine, "ji3");
     engine.clear();
     assert!(engine.view().is_empty());
@@ -1136,10 +1166,8 @@ fn punctuation_width_round_trip_without_committing_or_touching_phrases() {
     let mut other = dir.engine();
     assert_eq!(engine.width_label(), "全形");
     for (vk, expected) in [(0xbc, "，"), (0xbe, "。"), (0x31, "！"), (0xbf, "？")] {
-        assert_eq!(engine.press(vk, true, false), None);
-        let len = expected.encode_utf16().count();
-        assert_preedit(&engine, expected, len, len);
-        assert_eq!(key(&mut engine, ENTER).as_deref(), Some(expected));
+        assert_eq!(engine.press(vk, true, false).as_deref(), Some(expected));
+        assert_eq!(engine.preedit(), None);
     }
     type_keys(&mut engine, "5j/ eji6");
     assert!(engine.wants(32, true, false));
@@ -1149,11 +1177,12 @@ fn punctuation_width_round_trip_without_committing_or_touching_phrases() {
     assert!(!dir.engine().full_width());
     other.refresh_mode();
     assert!(!other.full_width());
-    for (vk, expected) in [(0xbc, "中國,"), (0xbe, "."), (0x31, "!"), (0xbf, "?")] {
-        assert_eq!(engine.press(vk, true, false), None);
-        let len = expected.encode_utf16().count();
-        assert_preedit(&engine, expected, len, len);
-        assert_eq!(key(&mut engine, ENTER).as_deref(), Some(expected));
+    assert_eq!(engine.press(0xbc, true, false), None);
+    assert_preedit(&engine, "中國,", 3, 3);
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("中國,"));
+    for (vk, expected) in [(0xbe, "."), (0x31, "!"), (0xbf, "?")] {
+        assert_eq!(engine.press(vk, true, false).as_deref(), Some(expected));
+        assert_eq!(engine.preedit(), None);
     }
     type_keys(&mut engine, ";;wait");
     engine.press(32, true, false);
@@ -1218,9 +1247,10 @@ fn down_on_brackets_lists_related_symbols_and_replaces_only_that_one() {
 }
 
 #[test]
-fn every_punctuation_key_offers_choices_in_both_widths() {
+fn every_punctuation_key_is_sent_alone_and_offers_choices_inside_a_sentence() {
     let dir = DataDir::new();
     let mut engine = dir.engine();
+    let mut sent_alone = 0;
     for _ in 0..2 {
         for vk in (0x30..=0x39).chain(0xBA..=0xC0).chain(0xDB..=0xDE) {
             for (shift, ctrl) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -1228,22 +1258,64 @@ fn every_punctuation_key_offers_choices_in_both_widths() {
                 if !engine.wants(vk, shift, ctrl) {
                     continue;
                 }
-                engine.press(vk, shift, ctrl);
-                let Some(before) = engine.preedit() else {
+                let Some(sent) = engine.press(vk, shift, ctrl) else {
                     continue;
                 };
-                if before.text.chars().any(|c| ('ㄅ'..='ㄩ').contains(&c)) {
-                    continue;
-                }
+                assert_eq!(engine.preedit(), None, "{sent} 不該留底線");
+                assert!(engine.inline_popup().is_empty());
+                assert!(!engine.wants(DOWN, false, false) && !engine.wants(ENTER, false, false));
+                sent_alone += 1;
+
+                type_keys(&mut engine, "su3");
+                assert_eq!(engine.press(vk, shift, ctrl), None);
+                let before = engine.preedit().unwrap();
+                assert_eq!(before.text, format!("你{sent}"));
                 key(&mut engine, DOWN);
                 let count = engine.inline_popup().lines().count();
-                assert!(count > 1, "{} 沒有候選", before.text);
+                assert!(count > 1, "{sent} 沒有候選");
                 assert_eq!(engine.preedit().unwrap().text, before.text);
             }
         }
         engine.clear();
         engine.toggle_width();
     }
+    assert!(sent_alone > 60, "{sent_alone}");
+}
+
+#[test]
+fn leading_capitals_are_sent_at_once_but_stay_inside_a_sentence() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    for (vk, expected) in [(b'A', "A"), (b'I', "I")] {
+        assert_eq!(
+            engine.press(vk.into(), true, false).as_deref(),
+            Some(expected)
+        );
+        assert_eq!(engine.preedit(), None);
+    }
+    assert!(!engine.wants(0x20, false, false), "空白直接交給應用程式");
+    type_keys(&mut engine, "su3");
+    assert_eq!(engine.press(b'A'.into(), true, false), None);
+    assert_eq!(key(&mut engine, 0x20), None);
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("你A "));
+    // 只打了注音、還沒成字也算組字中。
+    type_keys(&mut engine, "s");
+    assert_eq!(engine.press(b'A'.into(), true, false), None);
+    assert_preedit(&engine, "ㄋA", 2, 2);
+}
+
+#[test]
+fn leading_punctuation_keeps_the_context_for_the_next_word() {
+    let dir = DataDir::new();
+    let mut engine = dir.engine();
+    type_keys(&mut engine, "au/6wu0 ");
+    assert_eq!(key(&mut engine, ENTER).as_deref(), Some("明天"));
+    assert!(engine.press(0xBC, true, false).is_some());
+    engine.set_private(true);
+    assert!(engine.press(0xBC, true, false).is_some());
+    engine.set_private(false);
+    type_keys(&mut engine, "y94vu. ");
+    assert_eq!(engine.view(), "在修", "私密期間送出的標點不能留下前文");
 }
 
 #[test]
@@ -1253,10 +1325,11 @@ fn navigation_without_choices_never_drops_the_composition() {
     for vk in [UP, DOWN, LEFT, RIGHT, PAGE_UP, PAGE_DOWN] {
         assert!(!engine.wants(vk, false, false));
     }
+    type_keys(&mut engine, "su3");
     engine.press(b'A'.into(), true, false);
     for vk in [DOWN, UP, PAGE_UP, PAGE_DOWN] {
         key(&mut engine, vk);
-        assert_preedit(&engine, "A", 1, 1);
+        assert_preedit(&engine, "你A", 2, 2);
     }
     engine.clear();
     type_keys(&mut engine, "5j");

@@ -152,11 +152,10 @@ impl Engine {
     }
 
     /// 私密期間打過的句子整句都不學，直到這句送出或清掉。
+    /// 句子打到一半才轉為私密時，前文留到這句結束才清，已顯示的字和預測清單不會中途改變。
     pub fn set_private(&mut self, private: bool) {
-        if private && !self.composition.history.is_empty() {
+        if private && self.composition.is_empty() {
             self.composition.history.clear();
-            self.composition.invalidate();
-            self.reset_predictions();
         }
         self.private = private || (self.private && !self.composition.is_empty());
     }
@@ -229,6 +228,13 @@ impl Engine {
                 }
             }
             Action::Commit => return Some(self.commit(None)),
+            // 還沒組字時，標點和大寫英文沒有要跟著改的字，直接送出。
+            Action::Punctuation(text) if self.composition.is_empty() => {
+                return Some(self.commit(Some(text)));
+            }
+            Action::InsertAscii(key) if self.composition.is_empty() => {
+                return Some(self.commit(Some(char::from(key).encode_utf8(&mut [0; 4]))));
+            }
             Action::Punctuation(text) => {
                 self.composition.finish_before_ascii();
                 self.composition.insert_literal(text);
@@ -581,7 +587,7 @@ impl Engine {
         self.writer.get_or_insert_with(memory::Writer::default);
     }
 
-    fn commit(&mut self, punctuation: Option<&str>) -> String {
+    fn commit(&mut self, literal: Option<&str>) -> String {
         if !self.composition.pending.is_empty() {
             self.composition.finish_syllable(0);
         }
@@ -595,11 +601,13 @@ impl Engine {
                 }
             }
         }
-        if let Some(punctuation) = punctuation {
-            text.push_str(punctuation);
+        if let Some(literal) = literal {
+            text.push_str(literal);
         }
         let mut history = std::mem::take(&mut self.composition.history);
-        if !self.private && self.auto_select() {
+        if self.private {
+            history.clear();
+        } else if self.auto_select() {
             history.push_str(&text);
             if let Some((offset, _)) = history.char_indices().rev().nth(HISTORY_LIMIT - 1) {
                 history.drain(..offset);
