@@ -11,15 +11,97 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     exit 1
   fi
   cargo fmt --manifest-path native/Cargo.toml --all -- --check
-  cargo clippy --locked --manifest-path native/engine/Cargo.toml --all-targets -- -D warnings
-  cargo clippy --locked --manifest-path native/ffi/Cargo.toml --all-targets -- -D warnings
-  cargo test --locked --manifest-path native/engine/Cargo.toml
-  cargo test --locked --manifest-path native/ffi/Cargo.toml
-  cargo build --locked --manifest-path native/ffi/Cargo.toml
-  JULING_FFI_LIB_DIR="$PWD/native/target/debug" swift test --package-path macos
-  swift macos/Scripts/test-signature.swift
+
+  # worktree 的 git-common-dir 指到主 repo 的 .git；base＝主 checkout 目前分支（cc-worktree 從 origin/<它> 分出）
+  base=
+  if common_dir=$(git rev-parse --path-format=absolute --git-common-dir) &&
+     base_branch=$(git -C "$(dirname "$common_dir")" symbolic-ref --short HEAD); then
+    base=$(git merge-base HEAD "origin/$base_branch" 2>/dev/null || true)
+  fi
+  if [[ -z "$base" || "${LAND_CHECK_FULL:-0}" == 1 ]]; then
+    export STEP_CACHE=0
+  fi
+
+  # 這次相對 base 有沒有改到某路徑；找不到 base 時回「有」（寧可多跑也不放過）
+  changed() { [[ -z "$base" || "${LAND_CHECK_FULL:-0}" == 1 ]] || ! git diff --quiet "$base" HEAD -- "$@"; }
+
+  # 連真資料庫／Redis／外部服務的步驟不可以包
+  run_unless_inputs_unchanged() {
+    local name=$1 tool="$HOME/.claude/scripts/step-cache.py"
+    shift
+    if [[ -r "$tool" ]] && python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+      python3 -I "$tool" --name "$name" --in .claude/land-check "$@"
+    else
+      while [[ "$1" != -- ]]; do shift; done
+      shift
+      "$@"
+    fi
+  }
+
+  # 步驟裡有測試被 SKIP、服務沒起：在指令內呼叫，step-cache 就不會把這次記成通過
+  # shellcheck disable=SC2329
+  report_unverified() { [[ -z "${STEP_CACHE_UNVERIFIED:-}" ]] || printf '%s\n' "$1" >> "$STEP_CACHE_UNVERIFIED"; }
+
+  native_paths=(native/ .cargo/ .gitmodules vendor/McBopomofoWeb)
+  # --tool 由 step-cache 在子行程展開環境變數。
+  # shellcheck disable=SC2016
+  rust_inputs=(
+    --tool 'cargo --version && rustc -Vv && clang --version'
+    --tool 'for f in "${CARGO_HOME:-$HOME/.cargo}"/config{,.toml}; do [[ ! -f "$f" ]] || shasum -a 256 "$f" || exit 1; done'
+    --tool 'cd native/engine && shasum -a 256 "${JULING_ROOT-../..}/vendor/McBopomofoWeb/src/McBopomofo/WebData.ts"'
+    --var JULING_ROOT --var RUSTFLAGS --var CARGO_ENCODED_RUSTFLAGS --var CARGO_BUILD_RUSTFLAGS --var RUSTDOCFLAGS
+    --var RUSTUP_TOOLCHAIN --var RUSTC --var RUSTC_WRAPPER --var RUSTC_WORKSPACE_WRAPPER
+    --var CARGO_HOME --var CARGO_TARGET_DIR --var CARGO_BUILD_TARGET --var CARGO_INCREMENTAL
+    --var SDKROOT --var DEVELOPER_DIR --var MACOSX_DEPLOYMENT_TARGET --var PATH
+  )
+  for path in "${native_paths[@]}"; do rust_inputs+=(--in "$path"); done
+  swift_inputs=(
+    --tool 'swift --version && xcodebuild -version && xcrun --sdk macosx --show-sdk-version'
+    --var TOOLCHAINS --var SWIFT_EXEC --var SWIFTFLAGS --var SDKROOT --var DEVELOPER_DIR
+    --var MACOSX_DEPLOYMENT_TARGET --var PATH
+  )
+
+  if changed "${native_paths[@]}"; then
+    run_unless_inputs_unchanged rust-clippy-test "${rust_inputs[@]}" --tool 'cargo clippy --version' -- bash -eu -c '
+      cargo clippy --locked --manifest-path native/engine/Cargo.toml --all-targets -- -D warnings
+      cargo clippy --locked --manifest-path native/ffi/Cargo.toml --all-targets -- -D warnings
+      cargo test --locked --manifest-path native/engine/Cargo.toml
+      cargo test --locked --manifest-path native/ffi/Cargo.toml
+    '
+  else
+    echo '未改動 native、詞庫或 Cargo 設定，跳過 Rust clippy 與測試'
+  fi
+
+  # 指定截圖目錄時必須重產；平常用暫存目錄，避免兩個截圖測試被 XCTSkip。
+  # shellcheck disable=SC2329
+  swift_tests() (
+    # Bash 3.2 在失敗時會先清掉 local 變數才執行 EXIT；這裡已在獨立子行程內。
+    work=$(mktemp -d)
+    trap 'rm -r "$work"' EXIT
+    cargo build --locked --manifest-path native/ffi/Cargo.toml --target-dir native/target
+    JULING_SNAPSHOT_DIR="${JULING_SNAPSHOT_DIR:-$work}" JULING_FFI_LIB_DIR="$PWD/native/target/debug" \
+      swift test --package-path macos 2>&1 | tee "$work/tests.log"
+    if grep -Eq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$work/tests.log"; then
+      report_unverified 'Swift 測試被 SKIP'
+    fi
+  )
+  (
+    if [[ -n "${JULING_SNAPSHOT_DIR:-}" ]]; then export STEP_CACHE=0; fi
+    run_unless_inputs_unchanged swift-test "${rust_inputs[@]}" "${swift_inputs[@]}" \
+      --in macos/Package.swift --in macos/Sources/ --in macos/Tests/ --in macos/Resources/ \
+      --in package.json --var JULING_SNAPSHOT_DIR -- bash -euo pipefail -c \
+      "$(declare -f report_unverified swift_tests); swift_tests"
+  )
+  run_unless_inputs_unchanged swift-signature "${swift_inputs[@]}" \
+    --in macos/Scripts/signature.swift --in macos/Scripts/test-signature.swift \
+    --in native/updater/public-key.hex --in tests/release.ps1 -- swift macos/Scripts/test-signature.swift
   plutil -lint macos/Resources/Info.plist macos/Resources/LauncherInfo.plist macos/Resources/SettingsInfo.plist macos/Resources/zh-Hant.lproj/InfoPlist.strings macos/Resources/en.lproj/InfoPlist.strings
   bash -n macos/Scripts/build.sh macos/Scripts/install.sh macos/Scripts/uninstall.sh macos/Scripts/package-dmg.sh macos/Scripts/sign-release.sh macos/Scripts/publish.sh macos/Scripts/release.sh macos/Scripts/test-install.sh macos/Scripts/package-installer.sh macos/Scripts/test-installer.sh macos/Installer/web-install.sh
+  if ! changed "${native_paths[@]}" package.json .github/workflows/macos.yml macos/Package.swift \
+    macos/Sources/ macos/Resources/ macos/Installer/ macos/Scripts/ macos/Tests/InstallerChecks/; then
+    echo '未改動 macOS 產物與安裝相關檔案，跳過建置、打包與安裝測試'
+    exit 0
+  fi
   bash macos/Scripts/build.sh
   bash macos/Scripts/package-dmg.sh
   # /usr/bin 的 python3、git 等轉接程式會把 SDKROOT 設成沒有 SwiftUI 巨集的這一套，打包不能受影響。
