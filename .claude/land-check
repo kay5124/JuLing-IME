@@ -10,7 +10,14 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     echo '系統每次更新組字都會呼叫 menu()，不可在裡面讀檔；設定變更請靠 preferencesChangedNotification 更新。'
     exit 1
   fi
-  cargo fmt --manifest-path native/Cargo.toml --all -- --check
+  timed() (
+    label=$1
+    shift
+    started=$SECONDS
+    trap 'status=$?; echo "驗收組 $label 耗時 $((SECONDS - started)) 秒，結束碼 $status"' EXIT
+    "$@"
+  )
+  timed rust-fmt cargo fmt --manifest-path native/Cargo.toml --all -- --check
 
   # worktree 的 git-common-dir 指到主 repo 的 .git；base＝主 checkout 目前分支（cc-worktree 從 origin/<它> 分出）
   base=
@@ -62,11 +69,9 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   )
 
   if changed "${native_paths[@]}"; then
-    run_unless_inputs_unchanged rust-clippy-test "${rust_inputs[@]}" --tool 'cargo clippy --version' -- bash -eu -c '
-      cargo clippy --locked --manifest-path native/engine/Cargo.toml --all-targets -- -D warnings
-      cargo clippy --locked --manifest-path native/ffi/Cargo.toml --all-targets -- -D warnings
-      cargo test --locked --manifest-path native/engine/Cargo.toml
-      cargo test --locked --manifest-path native/ffi/Cargo.toml
+    timed rust-clippy-test run_unless_inputs_unchanged rust-clippy-test "${rust_inputs[@]}" --tool 'cargo clippy --version' -- bash -eu -c '
+      cargo clippy --locked --manifest-path native/Cargo.toml -p juling_engine -p juling_ffi --all-targets -- -D warnings
+      cargo test --locked --manifest-path native/Cargo.toml -p juling_engine -p juling_ffi
     '
   else
     echo '未改動 native、詞庫或 Cargo 設定，跳過 Rust clippy 與測試'
@@ -87,12 +92,12 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   )
   (
     if [[ -n "${JULING_SNAPSHOT_DIR:-}" ]]; then export STEP_CACHE=0; fi
-    run_unless_inputs_unchanged swift-test "${rust_inputs[@]}" "${swift_inputs[@]}" \
+    timed swift-test run_unless_inputs_unchanged swift-test "${rust_inputs[@]}" "${swift_inputs[@]}" \
       --in macos/Package.swift --in macos/Sources/ --in macos/Tests/ --in macos/Resources/ \
       --in package.json --var JULING_SNAPSHOT_DIR -- bash -euo pipefail -c \
       "$(declare -f report_unverified swift_tests); swift_tests"
   )
-  run_unless_inputs_unchanged swift-signature "${swift_inputs[@]}" \
+  timed swift-signature run_unless_inputs_unchanged swift-signature "${swift_inputs[@]}" \
     --in macos/Scripts/signature.swift --in macos/Scripts/test-signature.swift \
     --in native/updater/public-key.hex --in tests/release.ps1 -- swift macos/Scripts/test-signature.swift
   plutil -lint macos/Resources/Info.plist macos/Resources/LauncherInfo.plist macos/Resources/SettingsInfo.plist macos/Resources/zh-Hant.lproj/InfoPlist.strings macos/Resources/en.lproj/InfoPlist.strings
@@ -102,13 +107,13 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     echo '未改動 macOS 產物與安裝相關檔案，跳過建置、打包與安裝測試'
     exit 0
   fi
-  bash macos/Scripts/build.sh
-  bash macos/Scripts/package-dmg.sh
+  timed build bash macos/Scripts/build.sh
+  timed package-dmg bash macos/Scripts/package-dmg.sh
   # /usr/bin 的 python3、git 等轉接程式會把 SDKROOT 設成沒有 SwiftUI 巨集的這一套，打包不能受影響。
   tools_sdk=$(DEVELOPER_DIR=/Library/Developer/CommandLineTools xcrun --show-sdk-path)
-  SDKROOT="$tools_sdk" bash macos/Scripts/package-installer.sh
-  bash macos/Scripts/test-install.sh
-  SDKROOT="$tools_sdk" bash macos/Scripts/test-installer.sh
+  SDKROOT="$tools_sdk" timed package-installer bash macos/Scripts/package-installer.sh
+  timed test-install bash macos/Scripts/test-install.sh
+  SDKROOT="$tools_sdk" timed test-installer bash macos/Scripts/test-installer.sh
   exit 0
 fi
 powershell.exe -NonInteractive -NoProfile -File tests/release.ps1
