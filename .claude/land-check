@@ -71,7 +71,8 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   if changed "${native_paths[@]}"; then
     timed rust-clippy-test run_unless_inputs_unchanged rust-clippy-test "${rust_inputs[@]}" --tool 'cargo clippy --version' -- bash -eu -c '
       cargo clippy --locked --manifest-path native/Cargo.toml -p juling_engine -p juling_ffi --all-targets -- -D warnings
-      cargo test --locked --manifest-path native/Cargo.toml -p juling_engine -p juling_ffi
+      cargo test --locked --manifest-path native/engine/Cargo.toml
+      cargo test --locked --manifest-path native/ffi/Cargo.toml
     '
   else
     echo '未改動 native、詞庫或 Cargo 設定，跳過 Rust clippy 與測試'
